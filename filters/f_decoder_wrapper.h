@@ -80,6 +80,9 @@ enum dec_ctrl {
     VDCTRL_SET_FRAMEDROP,
     // int*: extra hw surfaces retained
     VDCTRL_SET_EXTRA_HW_FRAMES,
+    // int*: hw frames the backstep cache may retain; CONTROL_FALSE if the
+    // decoder does not limit it
+    VDCTRL_GET_BACKSTEP_SURFACES,
     VDCTRL_CHECK_FORCED_EOF,
 };
 

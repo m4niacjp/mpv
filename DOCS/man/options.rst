@@ -447,6 +447,11 @@ Playback Control
     decoding, a GPU surface that is preallocated in the decoder's pool, see
     ``--hwdec-extra-frames``), so this can be several hundred megabytes at 8K.
 
+    ``d3d11va`` decodes AV1 and VP9 incorrectly when the pool holds more than
+    48 surfaces. For those codecs only as many cached frames are kept as fit
+    in that limit after the decoder's own surfaces and
+    ``--hwdec-extra-frames``; the rest of the cache is not used.
+
 ``--index=<mode>``
     Controls how to seek in files. Note that if the index is missing from a
     file, it will be built on the fly by default, so you don't need to change

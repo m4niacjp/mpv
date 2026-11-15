@@ -224,6 +224,9 @@ typedef struct lavc_ctx {
     bool intra_only;
     int framedrop_flags;
     int extra_hw_frames_hint; // VDCTRL_SET_EXTRA_HW_FRAMES
+    // Pool surfaces reserved for --backstep-cache, -1 if not limited by a
+    // fixed hw pool (VDCTRL_GET_BACKSTEP_SURFACES).
+    int backstep_surfaces;
 
     bool hw_probing;
     struct demux_packet **sent_packets;
@@ -952,6 +955,7 @@ static void uninit_avctx(struct mp_filter *vd)
     ctx->hwdec_failed = false;
     ctx->hwdec_fail_count = 0;
     ctx->max_delay_queue = 0;
+    ctx->backstep_surfaces = -1;
     ctx->hw_probing = false;
     ctx->hwdec = (struct hwdec_info){0};
     ctx->use_hwdec = false;
@@ -959,18 +963,15 @@ static void uninit_avctx(struct mp_filter *vd)
 
 // Number of extra surfaces to allocate on top of what libavcodec computed
 // for the codec itself, i.e. how many frames the rest of the player may hold
-// on to at any given time.
+// on to at any given time. Excludes the --backstep-cache share.
 static int hwdec_get_extra_frames(vd_ffmpeg_ctx *ctx)
 {
     // Surface requirement of the player + decoder queue.
     int hint = ctx->extra_hw_frames_hint + ctx->max_delay_queue;
 
-    // Frames retained by --backstep-cache pin surfaces too.
-    int cached = ctx->hwdec.copying ? 0 : ctx->main_opts->backstep_cache;
-
     int extra = ctx->hwdec_opts->hwdec_extra_frames;
     if (extra >= 0)
-        return extra + hint + cached;
+        return extra + hint;
 
     extra = HWDEC_EXTRA_FRAMES;
     // With native hwdec, every frame queued towards or retained by the VO
@@ -978,7 +979,53 @@ static int hwdec_get_extra_frames(vd_ffmpeg_ctx *ctx)
     // right after download, the fallback is enough for them.
     if (!ctx->hwdec.copying && ctx->vo)
         extra = MPMAX(extra, vo_get_num_frame_refs(ctx->vo) + HWDEC_EXTRA_INFLIGHT_FRAMES);
-    return extra + hint + cached;
+    return extra + hint;
+}
+
+// Largest fixed pool a hwaccel decodes correctly with, or 0 if unknown.
+// D3D11VA AV1 and VP9 output corrupted pictures once the surface array holds
+// more than 48 entries (measured bit-exact at 48 and wrong at 49 against
+// software decoding on NVIDIA); H.264 and HEVC are exact at 64.
+static int hwdec_max_pool_size(enum AVHWDeviceType type, enum AVCodecID codec)
+{
+    if (type == AV_HWDEVICE_TYPE_D3D11VA &&
+        (codec == AV_CODEC_ID_AV1 || codec == AV_CODEC_ID_VP9))
+        return 48;
+    return 0;
+}
+
+// Set the fixed pool size: codec needs + player extras + the --backstep-cache
+// share, which alone is reduced to respect hwdec_max_pool_size(). Records how
+// many cached frames the pool can hold in ctx->backstep_surfaces.
+static void hwdec_size_pool(vd_ffmpeg_ctx *ctx, AVCodecContext *avctx,
+                            AVHWFramesContext *fctx)
+{
+    ctx->backstep_surfaces = -1;
+    // The field is 0 if the hwaccel supports dynamic surface allocation.
+    if (!fctx->initial_pool_size)
+        return;
+
+    // 1 surface is already included by libavcodec.
+    int size = fctx->initial_pool_size + hwdec_get_extra_frames(ctx) - 1;
+    // Frames retained by --backstep-cache pin surfaces too.
+    int cached = ctx->hwdec.copying ? 0 : ctx->main_opts->backstep_cache;
+    int limit = hwdec_max_pool_size(fctx->device_ctx->type, avctx->codec_id);
+    if (limit && size + cached > limit) {
+        int fit = MPMAX(limit - size, 0);
+        MP_VERBOSE(ctx, "Reserving %d of %d --backstep-cache surfaces to keep "
+                   "the %s pool at %d.\n", fit, cached,
+                   avcodec_get_name(avctx->codec_id), limit);
+        cached = fit;
+    }
+    if (limit && size > limit) {
+        MP_WARN(ctx, "%d hw surfaces exceed the %d this decoder handles "
+                "correctly; output may be corrupted. Lower "
+                "--hwdec-extra-frames.\n", size, limit);
+    }
+    fctx->initial_pool_size = size + cached;
+    // Copying wrappers hand out system memory copies, not pool surfaces.
+    if (!ctx->hwdec.copying)
+        ctx->backstep_surfaces = cached;
 }
 
 static int init_generic_hwaccel(struct AVCodecContext *avctx, enum AVPixelFormat hw_fmt)
@@ -1007,10 +1054,7 @@ static int init_generic_hwaccel(struct AVCodecContext *avctx, enum AVPixelFormat
     if (ctx->hwdec_opts->hwdec_image_format)
         new_fctx->sw_format = imgfmt2pixfmt(ctx->hwdec_opts->hwdec_image_format);
 
-    // 1 surface is already included by libavcodec. The field is 0 if the
-    // hwaccel supports dynamic surface allocation.
-    if (new_fctx->initial_pool_size)
-        new_fctx->initial_pool_size += hwdec_get_extra_frames(ctx) - 1;
+    hwdec_size_pool(ctx, avctx, new_fctx);
 
     const struct hwcontext_fns *fns =
         hwdec_get_hwcontext_fns(new_fctx->device_ctx->type);
@@ -1439,6 +1483,11 @@ static int control(struct mp_filter *vd, enum dec_ctrl cmd, void *arg)
     case VDCTRL_SET_EXTRA_HW_FRAMES:
         ctx->extra_hw_frames_hint = *(int *)arg;
         return CONTROL_TRUE;
+    case VDCTRL_GET_BACKSTEP_SURFACES:
+        if (!ctx->use_hwdec || ctx->backstep_surfaces < 0)
+            return CONTROL_FALSE;
+        *(int *)arg = ctx->backstep_surfaces;
+        return CONTROL_TRUE;
     case VDCTRL_CHECK_FORCED_EOF: {
         *(bool *)arg = ctx->force_eof;
         return CONTROL_TRUE;
@@ -1527,6 +1576,7 @@ static struct mp_decoder *create(struct mp_filter *parent,
     ctx->codec = codec;
     ctx->decoder = talloc_strdup(ctx, decoder);
     ctx->hwdec_swpool = mp_image_pool_new(ctx);
+    ctx->backstep_surfaces = -1;
     ctx->dr_pool = mp_image_pool_new(ctx);
 
     ctx->public.f = vd;

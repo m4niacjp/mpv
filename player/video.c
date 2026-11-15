@@ -78,9 +78,20 @@ void backstep_cache_clear(struct MPContext *mpctx)
 static void backstep_cache_add(struct MPContext *mpctx, struct mp_image *img)
 {
     int max = mpctx->opts->backstep_cache;
+    // Hardware frames may pin decoder pool surfaces, of which the decoder can
+    // reserve fewer than requested. Filtered hw frames (e.g. d3d11vpp output)
+    // do not, but are limited the same way for simplicity.
+    struct vo_chain *vo_c = mpctx->vo_chain;
+    if (img->hwctx && vo_c && vo_c->track && vo_c->track->dec) {
+        int surfaces;
+        int r = mp_decoder_wrapper_control(vo_c->track->dec,
+                                           VDCTRL_GET_BACKSTEP_SURFACES, &surfaces);
+        if (r == CONTROL_TRUE)
+            max = MPMIN(max, surfaces);
+    }
     if (max <= 0)
         return;
-    if (mpctx->num_bs_frames >= max) {
+    while (mpctx->num_bs_frames >= max) {
         mp_image_unrefp(&mpctx->bs_frames[0]);
         MP_TARRAY_REMOVE_AT(mpctx->bs_frames, mpctx->num_bs_frames, 0);
     }
