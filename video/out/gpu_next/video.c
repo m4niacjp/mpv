@@ -48,7 +48,6 @@
 #include "sub/draw_bmp.h"
 #include "video/fmt-conversion.h"
 #include "video/mp_image.h"
-#include "video/out/placebo/ra_pl.h"
 #include "video/out/placebo/utils.h"
 #include "video/out/aspect.h"
 #include "video/out/gpu/context.h"
@@ -58,17 +57,12 @@
 #include "video/out/gpu/video_shaders.h"
 #include "sub/osd.h"
 
-#if HAVE_GL && defined(PL_HAVE_OPENGL)
-#include <libplacebo/opengl.h>
-#include "video/out/opengl/ra_gl.h"
-#endif
-
 #if HAVE_D3D11 && defined(PL_HAVE_D3D11)
 #include <libplacebo/d3d11.h>
-#include "video/out/d3d11/ra_d3d11.h"
-#include "osdep/windows_utils.h"
-#endif
 
+#include "osdep/windows_utils.h"
+#include "video/out/d3d11/ra_d3d11.h"
+#endif
 
 struct osd_entry {
     pl_tex tex;
@@ -161,7 +155,7 @@ struct mppl_video {
     bool want_seek_reset;
     bool flush_cache;
     bool paused;
-    int last_ref_white;
+    float last_ref_luma;
     int last_srgb_power22;
     int req_frames;
 
@@ -326,7 +320,7 @@ struct mp_image *mppl_video_get_image(struct mppl_video *p, int imgfmt, int w, i
                                       int stride_align, int flags)
 {
     pl_gpu gpu = p->gpu;
-    if (!gpu->limits.thread_safe || !gpu->limits.max_mapped_size)
+    if (!gpu->limits.max_mapped_size)
         return NULL;
 
     if ((flags & VO_DR_FLAG_HOST_CACHED) && !gpu->limits.host_cached)
@@ -545,6 +539,11 @@ static void update_overlays(struct mppl_video *p, struct mp_osd_res res,
                             struct overlay_state *state, struct pl_frame *frame,
                             struct mp_image *src, int stereo_mode, float ref_luma)
 {
+    if (!p->osd) {
+        frame->num_overlays = 0;
+        return;
+    }
+
     double pts = src ? src->pts : 0;
     int div[2];
     mp_get_3d_side_by_side(stereo_mode, div);
@@ -717,12 +716,8 @@ static void slot_unmap(struct mppl_video *p, struct hwdec_slot *s)
     mp_assert(!s->acquired);
     if (!s->mapper)
         return;
-    // For RAs not based on ra_pl the plane textures are wrappers we created.
-    if (!ra_pl_get(s->mapper->ra)) {
-        for (int n = 0; n < MP_ARRAY_SIZE(s->tex); n++)
-            pl_tex_destroy(p->gpu, &s->tex[n]);
-    }
-    memset(s->tex, 0, sizeof(s->tex));
+    for (int n = 0; n < MP_ARRAY_SIZE(s->tex); n++)
+        gpu_ctx_unwrap_ra_tex(p->gpu, s->mapper->ra, &s->tex[n]);
     ra_hwdec_mapper_unmap(s->mapper);
     s->owner = NULL;
 }
@@ -769,48 +764,6 @@ static void slot_uninit(struct mppl_video *p, struct hwdec_slot *s)
     ra_hwdec_mapper_free(&s->mapper);
     timer_pool_destroy(s->timer);
     s->timer = NULL;
-}
-
-// For RAs not based on ra_pl, this creates a new pl_tex wrapper.
-static pl_tex hwdec_get_tex(struct mppl_video *p, struct ra_hwdec_mapper *mapper, int n)
-{
-    struct ra_tex *ratex = mapper->tex[n];
-    struct ra *ra = mapper->ra;
-    if (ra_pl_get(ra))
-        return (pl_tex) ratex->priv;
-
-#if HAVE_GL && defined(PL_HAVE_OPENGL)
-    if (ra_is_gl(ra) && pl_opengl_get(p->gpu)) {
-        struct pl_opengl_wrap_params par = {
-            .width = ratex->params.w,
-            .height = ratex->params.h,
-        };
-
-        ra_gl_get_format(ratex->params.format, &par.iformat,
-                         &(GLenum){0}, &(GLenum){0});
-        ra_gl_get_raw_tex(ra, ratex, &par.texture, &par.target);
-        return pl_opengl_wrap(p->gpu, &par);
-    }
-#endif
-
-#if HAVE_D3D11 && defined(PL_HAVE_D3D11)
-    if (ra_is_d3d11(ra)) {
-        int array_slice = 0;
-        ID3D11Resource *res = ra_d3d11_get_raw_tex(ra, ratex, &array_slice);
-        pl_tex tex = pl_d3d11_wrap(p->gpu, pl_d3d11_wrap_params(
-            .tex = res,
-            .array_slice = array_slice,
-            .fmt = ra_d3d11_get_format(ratex->params.format),
-            .w = ratex->params.w,
-            .h = ratex->params.h,
-        ));
-        SAFE_RELEASE(res);
-        return tex;
-    }
-#endif
-
-    MP_ERR(p, "Failed mapping hwdec frame? Open a bug!\n");
-    return NULL;
 }
 
 // Fill `frame->num_planes` and per-plane component_mapping from an
@@ -872,9 +825,11 @@ static bool slot_acquire(struct mppl_video *p, struct hwdec_slot *s,
 
     for (int n = 0; n < frame->num_planes; n++) {
         if (!s->tex[n])
-            s->tex[n] = hwdec_get_tex(p, s->mapper, n);
-        if (!s->tex[n])
+            s->tex[n] = gpu_ctx_wrap_ra_tex(p->gpu, s->mapper->ra, s->mapper->tex[n]);
+        if (!s->tex[n]) {
+            MP_ERR(p, "Failed mapping hwdec frame? Open a bug!\n");
             return false;
+        }
         frame->planes[n].texture = s->tex[n];
     }
 
@@ -1392,6 +1347,15 @@ static struct frame_params get_frame_params(struct mppl_video *p, struct vo_fram
     return (struct frame_params){ params, can_interpolate, pts_offset };
 }
 
+static void reset_queue(struct mppl_video *p)
+{
+    pl_queue_reset(p->queue);
+    p->last_pts = 0.0;
+    p->last_id = 0;
+    p->want_reset = false;
+    p->flush_cache = true;
+}
+
 void mppl_video_begin_frame(struct mppl_video *p, struct vo_frame *frame,
                             struct pl_color_space display_csp, float display_ref_luma)
 {
@@ -1402,6 +1366,11 @@ void mppl_video_begin_frame(struct mppl_video *p, struct vo_frame *frame,
     struct frame_params fpar = get_frame_params(p, frame);
     bool can_interpolate = fpar.can_interpolate;
     double pts_offset = fpar.pts_offset;
+
+    // Reset the queue to map the frame again with new value.
+    float ref_luma = get_ref_luma(p);
+    p->want_reset = p->want_reset || p->last_ref_luma != ref_luma;
+    p->last_ref_luma = ref_luma;
 
     // Frames up to last_id were pushed before the seek. Redraws of them keep
     // the queue as it is, the reset happens with the first new frame.
@@ -1435,13 +1404,8 @@ void mppl_video_begin_frame(struct mppl_video *p, struct vo_frame *frame,
     for (int n = 0; n < frame->num_frames; n++) {
         int id = frame->frame_id + n;
 
-        if (p->want_reset) {
-            pl_queue_reset(p->queue);
-            p->last_pts = 0.0;
-            p->last_id = 0;
-            p->want_reset = false;
-            p->flush_cache = true;
-        }
+        if (p->want_reset)
+            reset_queue(p);
 
         if (p->flush_cache) {
             pl_renderer_flush_cache(p->rr);
@@ -2099,6 +2063,7 @@ void mppl_video_screenshot(struct mppl_video *p, struct voctrl_screenshot *args)
         update_overlays(p, res, osd_flags,
                         rel, &fp->subs, &image, mpi,
                         mpi->params.stereo3d, 0);
+        fp->osd_sync = 0;
     } else {
         // Disable overlays when blend_subs is disabled
         update_overlays(p, osd, osd_flags, PL_OVERLAY_COORDS_DST_FRAME,
@@ -2240,6 +2205,14 @@ void mppl_video_reset(struct mppl_video *p)
     cancel_warmup(p);
     // Defer until the first new frame (unique ID) actually arrives
     p->want_seek_reset = true;
+}
+
+// Drop the queued frames and what was mapped for them.
+void mppl_video_flush(struct mppl_video *p)
+{
+    reset_queue(p);
+    slot_uninit(p, &p->hwdec);
+    slot_uninit(p, &p->el_hwdec);
 }
 
 void mppl_video_perfdata(struct mppl_video *p, struct voctrl_performance_data *perf)
@@ -2973,11 +2946,9 @@ static void update_render_options(struct mppl_video *p)
     MP_DBG(p, "Render options updated, flushing renderer cache.\n");
     p->flush_cache = p->paused || !p->next_opts->inter_preserve;
 
-    // These options are baked into mapped frames. Reset the queue to map the
+    // This option is baked into mapped frames. Reset the queue to map the
     // queued frames again.
-    p->want_reset = p->want_reset || p->last_ref_white != opts->hdr_reference_white;
     p->want_reset = p->want_reset || ((p->last_srgb_power22 ^ opts->treat_srgb_as_power22) & 1);
-    p->last_ref_white = opts->hdr_reference_white;
     p->last_srgb_power22 = opts->treat_srgb_as_power22;
 }
 
@@ -3129,7 +3100,7 @@ bool gpu_next_warmup_render(struct render_warmup_request *r, pl_log log,
         struct mp_imgfmt_desc desc = mp_imgfmt_get_desc(par.imgfmt);
         setup_hwdec_plane_mapping(&image, &desc);
         for (int n = 0; n < image.num_planes; n++) {
-            planes[n] = hwdec_get_tex(p, mapper, n);
+            planes[n] = gpu_ctx_wrap_ra_tex(gpu, mapper->ra, mapper->tex[n]);
             if (!planes[n])
                 goto done;
             image.planes[n].texture = planes[n];

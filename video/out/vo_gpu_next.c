@@ -156,6 +156,15 @@ static struct mp_image *get_image(struct vo *vo, int imgfmt, int w, int h,
     return mppl_video_get_image(p->renderer, imgfmt, w, h, stride_align, flags);
 }
 
+static struct mp_image *get_image_ts(struct vo *vo, int imgfmt, int w, int h,
+                                     int stride_align, int flags)
+{
+    struct priv *p = vo->priv;
+    if (!p->context->gpu->limits.thread_safe)
+        return NULL;
+    return get_image(vo, imgfmt, w, h, stride_align, flags);
+}
+
 static void resize(struct vo *vo)
 {
     struct priv *p = vo->priv;
@@ -310,9 +319,9 @@ static void uninit(struct vo *vo)
     hwdec_devices_set_loader(vo->hwdec_devs, NULL, NULL);
     hwdec_devices_destroy(vo->hwdec_devs);
 
-    p->ra_ctx = NULL;
     p->sw = NULL;
     gpu_ctx_destroy(&p->context);
+    ra_ctx_destroy(&p->ra_ctx);
 }
 
 static void load_hwdec_api(void *ctx, struct hwdec_imgfmt_request *params)
@@ -325,12 +334,17 @@ static int preinit(struct vo *vo)
     struct priv *p = vo->priv;
     struct ra_ctx_opts *ctx_opts = mp_get_config_group(vo, vo->global, &ra_ctx_conf);
     ctx_opts->want_alpha = mppl_video_opts_want_alpha(vo->global);
-    p->context = gpu_ctx_create(vo, ctx_opts);
+    p->ra_ctx = ra_ctx_create(vo, *ctx_opts);
     talloc_free(ctx_opts);
-    if (!p->context)
+    if (!p->ra_ctx)
         return -1;
+    p->context = gpu_ctx_create(vo->log, p->ra_ctx, vo->probing);
+    if (!p->context || !gpu_ctx_create_swapchain(p->context, vo->opts->swapchain_depth)) {
+        gpu_ctx_destroy(&p->context);
+        ra_ctx_destroy(&p->ra_ctx);
+        return -1;
+    }
     p->log = vo->log;
-    p->ra_ctx = p->context->ra_ctx;
     p->sw = p->context->swapchain;
 
     p->renderer = mppl_video_init(vo->log, vo->global, p->context);
@@ -354,7 +368,8 @@ const struct vo_driver video_out_gpu_next = {
     .query_format = query_format,
     .reconfig = reconfig,
     .control = control,
-    .get_image_ts = get_image,
+    .get_image = get_image,
+    .get_image_ts = get_image_ts,
     .draw_frame = draw_frame,
     .flip_page = flip_page,
     .get_vsync = get_vsync,
