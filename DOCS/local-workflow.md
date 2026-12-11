@@ -307,6 +307,17 @@ Restart mpv and run the Roaming harnesses. The workaround caps the file-local
 backstep cache at 16 before D3D11 VP9 decoder creation; other codecs retain
 their configured limit. RTX HDR and hardware decoding remain enabled.
 
+The Quick Menu **By Length** rename, Explorer live view order, async Windows
+Shell / `ffprobe.exe` length probing, and playlist prefetch gating/retargeting
+fixes are preserved as
+[`TOOLS/roaming/playlist-length-prefetch.patch`](../TOOLS/roaming/playlist-length-prefetch.patch).
+The live Roaming copy is already patched; verify it from the Roaming directory
+with:
+
+```powershell
+git apply --reverse --check C:\Users\andre\Projects\mpv\TOOLS\roaming\playlist-length-prefetch.patch
+```
+
 ### Roaming workstream
 
 Treat that tree as a second workstream, not as incidental configuration. It

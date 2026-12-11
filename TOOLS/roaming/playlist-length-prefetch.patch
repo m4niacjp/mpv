@@ -1,0 +1,2198 @@
+diff --git a/AGENTS.md b/AGENTS.md
+index 34e2109..82e5bf6 100644
+--- a/AGENTS.md
++++ b/AGENTS.md
+@@ -16,7 +16,7 @@ A Windows-optimized mpv setup featuring NVIDIA RTX enhancements, custom GUI-driv
+ ## Key Source Files
+ - **Logic (Lua):** `scripts/*.lua` (see script list below)
+ - **Config:** `mpv.conf`, `input.conf`
+-- **Utilities:** `delete_current_file.ps1`, `explorer-sort.ps1` (live Explorer sort lookup for the `explorer` playlist mode)
++- **Utilities:** `delete_current_file.ps1`, `explorer-sort.ps1` (live Explorer sort + view order lookup for the `explorer` playlist mode), `media-durations.ps1` (async batch Windows Shell `System.Media.Duration` lookup for the `By Length` / `duration` playlist mode)
+ - **Legacy (unused):** `delete_current_file_confirm.pyw` — old confirmation GUI; active path is in-process OSD in `delete_current_file.lua`
+ 
+ ### Lua scripts (loaded automatically)
+@@ -35,7 +35,7 @@ A Windows-optimized mpv setup featuring NVIDIA RTX enhancements, custom GUI-driv
+ 
+ ## Operational Rules
+ 1. **Windows 11 Paths:** Use backslashes in PowerShell; in Lua use `~~/` expansion for Roaming config paths.
+-2. **Subprocess Calls:** External tools use `mp.command_native({ name = "subprocess", ... })` with explicit `args` (see `delete_current_file.lua` → `delete_current_file.ps1`). Exception: the Explorer sort lookup (`playlist-sort.lua` → `explorer-sort.ps1`) uses `mp.command_native_async`, so a slow PowerShell start never delays a pending file open.
++2. **Subprocess Calls:** External tools use `mp.command_native({ name = "subprocess", ... })` with explicit `args` (see `delete_current_file.lua` → `delete_current_file.ps1`). Exception: all `playlist-sort.lua` external helpers (`explorer-sort.ps1`, `media-durations.ps1`, and fallback `ffprobe.exe`) use `mp.command_native_async`, so slow PowerShell or media-probe calls never block `on_before_start_file` or delay a pending file open.
+ 3. **Delete flow:** Confirmation is in-process (`mp.create_osd_overlay`); deletion runs via PowerShell after playlist switch/stop — not via `%TEMP%` JSON, `pythonw`, or the legacy `.pyw` helper.
+ 4. **GPU Acceleration:** `vo=gpu-next`, `gpu-api=d3d11`, and `hwdec=d3d11va` are critical for the RTX `d3d11vpp` filter setup. The live `mpv.conf` uses `d3d11va` (zero-copy); the commented-out `d3d11va-copy` is only the fallback for a GPU where the zero-copy + VPP path fails.
+ 5. **Script options folders:** Both `script-opts\` and `scripts-opts\` may exist under Roaming; **modernz** options are in `scripts-opts\modernz.conf`. Optional `script-opts/remember-volume.conf` overrides remember-volume paths.
+@@ -47,8 +47,8 @@ A Windows-optimized mpv setup featuring NVIDIA RTX enhancements, custom GUI-driv
+ - `audio-watchdog.lua` checks both `audio-pts` and `time-pos` for 5 seconds without progress during active WASAPI shared-mode audio/video. Pauses, seeks, buffering, EOF, absent tracks/timestamps, and exclusive playback are excluded. It cycles `audio-exclusive` for 2 seconds, restores shared mode on its timer/file changes/shutdown, and verifies progress. There are at most two automatic attempts per process with a 60-second cooldown; failed recovery disables further automatic attempts. Incident-only JSON logs rotate at 256 KiB in `~~/audio-watchdog.log`. Manual retry: `script-message-to audio_watchdog recover`. Coverage: `tests/audio-watchdog-regression.lua`.
+ - `nextfile.lua` is a dummy; folder navigation is handled by `autocreate-playlist=filter`.
+ - `modernz.lua` is a massive theme script; do not refactor unless absolutely necessary. Modify `scripts-opts/modernz.conf` for UI changes instead. Local `osc_init()`: when `vidscale` is scaling with the video (`auto`/`yes`) and OSD height is below the 720p design canvas, `unscaled_y` is set to `display_h` so the seekbar/fonts/icons stay 1:1 on any small window (PIP or manual resize); larger windows still scale up from 720p. The `vidscale=auto` comment in `scripts-opts/modernz.conf` notes this clamp.
+-- `quick-menu.lua` is pure Lua with hierarchical OSD (z=10000, above modernz); no temp files. Playlist sort items stay open (`keep_open`), mark the active mode with a ✓ prefix, and redraw when `user-data/playlist/sort-mode` / `sort-descending` change; the menu only labels and sends `script-message-to playlist_sort sort <mode>`. Playlist reorder is `playlist-sort.lua`: wait for `file-loaded`, debounce `playlist-count` (~150ms), idle-fill sort keys (`file_info` 20, duration one file per ~40ms), then one `playlist-reorder` with a comma-separated index string (not a Lua string-list table; falls back to batched `playlist-move` of 8 if that command is missing). The script fingerprints the ordered stable playlist entry IDs (`playlist/N/id`, with a filename/occurrence fallback), so playback keeps the same playlist order and a deletion preserves the survivor order; a new entry or changed order produces a different fingerprint for the next sort check. Before applying, it rechecks the entry sequence, and fallback moves track entry IDs so duplicate filenames do not cause stale-index moves. It waits for `user-data/playlist/sort-restored`. A manual sort publishes the chosen mode immediately so the arrow moves before reorder finishes. If the folder sibling list is not in yet, it stores `pending_manual_mode` and OSD-says it will sort when ready (`playlist-count` >= 2). `start-file` cancels in-flight sort and clears `pending_manual_mode`. Directory autocreate itself is still filename/natural order until that sort runs. Manual sorts include Random, Name, Modify Date, **Date Created** (`ctime` on Windows), File Size, and Duration (via `ffprobe.exe`), with OSD. Name sorting compares basenames case-insensitively, puts punctuation before digits and letters, and compares digit runs numerically (for example, 2 before 10). RTX toggles use `user-data/rtx/*`, observed by `rtx-video-auto.lua`. RTX toggles apply in PIP; vf stays aligned with menu/NVIDIA status. `mpv.conf` sets `osd-playlist-entry=filename`, so playlist OSD rows show filenames instead of embedded media titles. Menu rows also support optional `disabled` / `disabled_hint`: while `user-data/rtx/hdr-source` is true (pq/hlg source, published by `rtx-video-auto.lua`) the **RTX HDR** row is drawn grey, is never hover-highlighted, and its click only OSD-says the hint without changing the stored `user-data/rtx/hdr-enabled` preference.
+-- `playlist-sort.lua` `explorer` mode resolves the live Windows Explorer window's sort for the loaded file's folder through `~~/explorer-sort.ps1`: first window whose `Folder.Self.Path` matches case-insensitively, primary `Document.SortColumns` column mapped to `name` / `mtime` / `ctime` / `size` / `duration` (`-` prefix = descending). The lookup is async-only (`mp.command_native_async`) and starts as soon as the folder about to play is known (`on_before_start_file` hook, `user-data/playlist/sort-mode` change, or manual `sort` request), so it never blocks a file open; the hook's prefetch-gate property write is the one intentional synchronous write. One in-memory lookup per directory per mpv session, success and failure memoized (no disk persistence, so a stale order cannot shadow a fresh query). If the result is not ready when a sort pass runs, the pass waits up to 1.5 s, then uses the fallback; a late success silently re-sorts. No matching window, empty `SortColumns`, unsupported column, unrecognized output, or helper failure falls back to `user-data/playlist/fallback-mode` / `fallback-descending` (default `mtime` ascending, or the last concrete manual mode). `explorer-sort.ps1` is machine-readable: exit 0 = found (stdout `SortColumns`), exit 2 = folder not open in Explorer (expected/common), exit 1 = real error, with exactly one `explorer-sort: ...` stderr reason line for 1/2 that reaches the mpv log (verbose); multiple windows are scanned, IE-mode/busy windows are skipped, and per-window COM errors do not abort the scan. Concrete manual sorts refresh those fallback keys; Explorer Order publishes only the logical `explorer` mode, so the menu shows no ↑/↓ arrow and the OSD reads e.g. `Playlist: Explorer folder order (by name, Z-A)`. See [`Docs/Reference/QUICK_MENU.md`](Docs/Reference/QUICK_MENU.md).
++- `quick-menu.lua` is pure Lua with hierarchical OSD (z=10000, above modernz); no temp files. Playlist sort items stay open (`keep_open`), mark the active mode with a ✓ prefix, and redraw when `user-data/playlist/sort-mode` / `sort-descending` change; the menu only labels and sends `script-message-to playlist_sort sort <mode>` (its `By Length` row sends `duration`, and `playlist-sort.lua` also accepts `length` as an alias). Playlist reorder is `playlist-sort.lua`: gate `prefetch-playlist` synchronously in `on_before_start_file` until autocreate sorting finishes, wait for `file-loaded`, debounce `playlist-count` (~150ms), fill sort keys off the playback path (`file_info` idle batches of 20; Length/`duration` via async per-directory Windows Shell `~~/media-durations.ps1` skipping the actively playing file whose live `duration` mpv already knows, with bounded-parallel async `ffprobe.exe` fallback for unsupported formats), then apply one `playlist-reorder` with a comma-separated index string (not a Lua string-list table; falls back to batched `playlist-move` of 8 if that command is missing) before restoring `prefetch-playlist` and retargeting prefetch (`random` shuffle also marks order applied for retargeting). The script fingerprints the ordered stable playlist entry IDs (`playlist/N/id`, with a filename/occurrence fallback), so playback keeps the same playlist order and a deletion preserves the survivor order; a new entry or changed order produces a different fingerprint for the next sort check. Before applying, it rechecks the entry sequence, and fallback moves track entry IDs so duplicate filenames do not cause stale-index moves. It waits for `user-data/playlist/sort-restored`. A manual sort publishes the chosen mode immediately so the arrow moves before reorder finishes. If the folder sibling list is not in yet, it stores `pending_manual_mode` and OSD-says it will sort when ready (`playlist-count` >= 2). `start-file` cancels in-flight sort (aborting active `ffprobe` handles while keeping same-folder `media-durations.ps1` warm) and clears `pending_manual_mode`. Directory autocreate itself is still filename/natural order until that sort runs. Manual sorts include Random, Name, Modify Date, **Date Created** (`ctime` on Windows), File Size, and **Length** (internal mode `duration`, via async Shell `media-durations.ps1` + async `ffprobe.exe` fallback), with OSD. Name sorting compares basenames case-insensitively, puts punctuation before digits and letters, and compares digit runs numerically (for example, 2 before 10). RTX toggles use `user-data/rtx/*`, observed by `rtx-video-auto.lua`. RTX toggles apply in PIP; vf stays aligned with menu/NVIDIA status. `mpv.conf` sets `osd-playlist-entry=filename`, so playlist OSD rows show filenames instead of embedded media titles. Menu rows also support optional `disabled` / `disabled_hint`: while `user-data/rtx/hdr-source` is true (pq/hlg source, published by `rtx-video-auto.lua`) the **RTX HDR** row is drawn grey, is never hover-highlighted, and its click only OSD-says the hint without changing the stored `user-data/rtx/hdr-enabled` preference.
++- `playlist-sort.lua` `explorer` mode resolves the live Windows Explorer window's sort and item order for the loaded file's folder through `~~/explorer-sort.ps1`: first window whose `Folder.Self.Path` matches case-insensitively, primary `Document.SortColumns` column mapped to `name` / `mtime` / `ctime` / `size` / `duration` (`-` prefix = descending), plus UTF-8 non-folder basenames from `Folder.Items()` on lines 2..N. When all playlist entries match Explorer's live view order, that order is applied directly with zero `stat()`, `media-durations.ps1`, or `ffprobe.exe` calls (including for Explorer's `Length` / `System.Media.Duration` column). The lookup is async-only (`mp.command_native_async`) and starts as soon as the folder about to play is known (`on_before_start_file` hook, `user-data/playlist/sort-mode` change, or manual `sort` request), so it never blocks a file open; the hook's prefetch-gate property write is the one intentional synchronous write. One in-memory lookup per directory per mpv session (success and failure memoized, no disk persistence); an explicit manual **Explorer Order** click refreshes the cached entry and waits up to 1.5 s instead of prematurely running the fallback. If an automatic lookup is not ready when a sort pass runs, the pass waits up to 1.5 s, then uses the fallback; a late success silently re-sorts. No matching window, empty `SortColumns`, unsupported column, unrecognized output, or helper failure falls back to `user-data/playlist/fallback-mode` / `fallback-descending` (default `mtime` ascending, or the last concrete manual mode); early prefetch-gate release on memoized Explorer failure applies only to blocking `stat` modes (`mtime`/`ctime`/`size`), keeping `name`, `random`, and async `duration` gated until finalization. `explorer-sort.ps1` is machine-readable: exit 0 = found (UTF-8 stdout line 1 `SortColumns`, lines 2..N ordered basenames), exit 2 = folder not open in Explorer (expected/common), exit 1 = real error, with exactly one `explorer-sort: ...` stderr reason line for 1/2 that reaches the mpv log (verbose); multiple windows are scanned, IE-mode/busy windows are skipped, and per-window COM errors do not abort the scan. Concrete manual sorts refresh those fallback keys; Explorer Order publishes only the logical `explorer` mode, so the menu shows no ↑/↓ arrow and the OSD reads e.g. `Playlist: Explorer folder order (by length, shortest first)`. See [`Docs/Reference/QUICK_MENU.md`](Docs/Reference/QUICK_MENU.md).
+ - Render Detail uses `[detail-high]`, `[detail-medium]`, and `[detail-low]` profiles in `mpv.conf`, selected from Quick Menu via `user-data/detail/mode` (`nil` means high detail). It changes renderer/detail options only and does not alter RTX VSR/HDR state. The top level of `mpv.conf` loads `profile=detail-high` as the only startup baseline; the profiles set every option another profile changes and nest no other profile (not even `high-quality`), so switching is path-independent. `quick-menu.lua` treats High as already applied and only runs `apply-profile` for a switch (restored Medium/Low or a menu click), so a High start keeps command-line render options; a click applies the profile *before* publishing `user-data/detail/mode`. High Detail: `ewa_lanczos4sharpest` scale/cscale with `scale-antiring`/`cscale-antiring=0.8` (the preset's built-in value, which any value > 0 would replace), `dscale=hermite`, `error-diffusion` dither with `dither-depth=auto` (d3d11 detects the swapchain/link depth), 99.995 peak percentile, 0.30 contrast recovery, `hdr-contrast-smoothness=3.0`, two-pass deband (see [tuning notes](Docs/Reference/QUICK_MENU.md#render-detail-tuning)). Medium: `lanczos`/`hermite`, fruit dither, `hdr-compute-peak=auto` (on under gpu-next/d3d11), percentile 100, no contrast recovery, no deband. Low: bilinear, no dither/peak detection/deband; RTX VSR/HDR keep running and usually dominate GPU load. Global tone-mapping is `bt.2446a` (not toggled by detail profiles).
+ - When VSR upscale is actually in `@rtxvideo` (`scaling-mode=nvidia`) and detail is High, `rtx-video-auto.lua` softens `scale`/`cscale` to `ewa_lanczos` and, when VSR scaling drops, restores only the values that softening displaced; an option changed meanwhile (user, or a `detail-*` profile applied just before its mode is published) is neither re-softened nor restored, and it never writes scalers otherwise, so profile and command-line scalers survive. Leaving High forgets the displaced values (the new profile already set its scalers). Medium Detail keeps its `lanczos` scalers with or without VSR, and Low Detail bilinear is never overridden. The VSR factor fits the unfiltered source into the full OSD canvas (minimum width/height ratio, with axes swapped for rotation; from 1.05x up, `scale=%.6f` plus a 1e-5 bias for d3d11vpp's truncation). Output-derived OSD margins are ignored to prevent a two-pixel feedback loop that repeatedly restarts RTX in fullscreen; window-size bursts are coalesced into one trailing rebuild (0.2 s).
+ - `remember-rtx.lua` is the sole writer for durable Quick Menu state in `~~/remember-rtx.state`: RTX VSR/HDR, render detail, and playlist sort mode/direction plus the Explorer-order fallback pair. It always publishes a valid `user-data/playlist/sort-mode` (default mtime/false if none), restores `user-data/playlist/fallback-mode` / `fallback-descending`, and sets `user-data/playlist/sort-restored=true` after init so `playlist-sort.lua` waits for last session's preference instead of racing autocreate. Its retained filename/options identifier supports the former RTX-only state file. It does not save playlist entries, playback position, PIP, tracks, or file-local/CLI state. `remember-volume.lua` separately owns volume/mute.
+diff --git a/Docs/INTERNAL.md b/Docs/INTERNAL.md
+index 124b02f..207647e 100644
+--- a/Docs/INTERNAL.md
++++ b/Docs/INTERNAL.md
+@@ -14,7 +14,7 @@
+ 
+ 3. **Main Features:**
+    - **RTX Video Enhancement:** Automatic Super Resolution and True HDR (RTX Video).
+-    - **Playlist Management:** `Ctrl+Right-click` OSD menu to sort by Explorer Order/Random/Name/Modify Date/Date Created/File Size/Duration. Explorer Order follows the live Windows Explorer window's sort for the folder being opened (via `explorer-sort.ps1`, looked up asynchronously so opening a file never waits on PowerShell) and falls back to the last concrete manual mode when the window sort is unavailable or not ready within the 1.5 s wait. `playlist-sort.lua` silently applies the remembered sort after the current file has started, in idle slices, once per playlist set. Works with `autocreate-playlist=filter` in `mpv.conf`.
++    - **Playlist Management:** `Ctrl+Right-click` OSD menu to sort by Explorer Order/Random/Name/Modify Date/Date Created/File Size/Length. Explorer Order follows the live Windows Explorer window's sort and item order for the folder being opened (via `explorer-sort.ps1`, looked up asynchronously so opening a file never waits on PowerShell) and falls back to the last concrete manual mode when the window sort is unavailable or not ready within the 1.5 s wait. `playlist-sort.lua` gates prefetch until autocreate sorting finishes and silently applies the remembered sort after the current file has started (with async batch Windows Shell lengths via `media-durations.ps1` + async `ffprobe.exe` fallback), once per playlist set. Works with `autocreate-playlist=filter` in `mpv.conf`.
+     - **Render Detail modes:** Quick Menu switches High/Medium/Low renderer profiles (High: `ewa_lanczos4sharpest` at the preset's 0.8 antiring, `hermite` downscaling, error-diffusion at the auto-detected depth, two-pass deband (see [tuning notes](Reference/QUICK_MENU.md#render-detail-tuning)); Medium: balanced `lanczos`/`hermite`, fruit dither, no deband; Low: bilinear, no dither/deband; VSR softens scale only in High while upscaling). `mpv.conf` loads High as the startup baseline. Choice is remembered.
+     - **Subtitle styling:** Quick Menu can adjust `sub-font-size` up/down by 2, change subtitle color, toggle shadows, and preserve/default ASS special effects at runtime.
+    - **Smart File Deletion:** `DEL` opens in-process confirmation (`Y` or `Del` confirm, `N`/`Esc` cancel); skips to next file in same folder.
+@@ -32,7 +32,8 @@ AppData/Roaming/mpv/
+ ├── input.conf                  # Custom key bindings
+ ├── AGENTS.md                   # AI agent guide (rules, file map, technical truths)
+ ├── delete_current_file.ps1     # PowerShell delete helper (invoked from Lua)
+-├── explorer-sort.ps1           # Live Explorer SortColumns lookup for 'explorer' sort mode (exit 0 found / 2 not open / 1 error)
++├── explorer-sort.ps1           # Live Explorer SortColumns + item order lookup for 'explorer' sort mode (exit 0 found / 2 not open / 1 error)
++├── media-durations.ps1         # Batch Windows Shell System.Media.Duration lookup for 'By Length' (duration) sort mode
+ ├── delete_current_file_confirm.pyw  # Legacy GUI confirm (not used; kept for reference)
+ ├── Docs/
+ │   ├── INTERNAL.md             # This file - Project overview
+@@ -80,9 +81,9 @@ AppData/Roaming/mpv/
+ 
+ ### Quick Menu (`quick-menu.lua`)
+ - Hierarchical ASS overlay menu opened with `Ctrl+Right-click`.
+-- **Auto sort:** `playlist-sort.lua` waits for `file-loaded`, debounces `playlist-count` (~150ms), then idle-fills keys (`file_info` 20; duration one file per ~40ms) and applies order with one `playlist-reorder` using a comma-separated index string (not a Lua string-list table; batched `playlist-move` of 8 if that command is missing). It waits for `user-data/playlist/sort-restored` (`remember-rtx.lua` always publishes a valid `sort-mode`, default mtime/false). Fingerprint is the ordered stable playlist entry IDs (`playlist/N/id`, filename/occurrence fallback); playback and removed-only deletions keep the order, an insert or order change triggers the next sort check, and a restore with a different mode re-sorts. Directory autocreate itself is still filename/natural order until that sort runs. Fingerprint is cleared when count drops below 2. A menu sort before siblings exist stores `pending_manual_mode` and OSD-says it will sort when ready (applied once count >= 2). `start-file` cancels in-flight work and clears `pending_manual_mode` so a new open is not delayed.
+-- **Playlist submenu:** Explorer Order (uses the live Explorer window's sort for the opened folder; no ↑/↓ arrow), then Random (shuffle), By Name, By Modify Date, By Date Created (`ctime` on Windows), By File Size, By Duration (`ffprobe.exe`). Items stay open (`keep_open`), mark the active mode with a ✓ prefix, and redraw when `user-data/playlist/sort-mode` / `sort-descending` change. Clicks send `script-message-to playlist_sort` (the client name for `playlist-sort.lua`). A manual sort publishes the chosen mode immediately so the arrow moves before reorder finishes; menu actions show OSD, auto-sort does not.
+-- **Explorer order (`explorer`):** `playlist-sort.lua` resolves the current file's directory through `explorer-sort.ps1` (`Shell.Application` → first window whose `Folder.Self.Path` matches case-insensitively → `Document.SortColumns`) and maps the primary column (`System.ItemNameDisplay`, `System.DateModified`, `System.DateCreated`, `System.Size`, `System.Media.Duration`; `-` prefix = descending). The lookup is async-only (`mp.command_native_async`), starts as soon as the directory about to play is known (`on_before_start_file` hook, `user-data/playlist/sort-mode` change, or manual request), and never blocks the load path; only the hook's prefetch-gate property write stays synchronous. One in-memory lookup per directory per mpv session, success and failure both memoized (no disk persistence). If the result is not in yet, a sort pass waits up to `EXPLORER_WAIT_SEC` (1.5 s), then uses the fallback; a late success triggers a silent re-sort. No matching window, empty `SortColumns`, unsupported column, or helper failure also falls back to `user-data/playlist/fallback-mode` / `fallback-descending` (default `mtime` ascending, or the last concrete manual mode). `explorer-sort.ps1` exits 0 (found; stdout `SortColumns`), 2 (folder not open - expected/common), or 1 (real error); it scans multiple windows, skips IE-mode/busy windows, and writes one `explorer-sort: ...` stderr reason line for 1/2 that reaches the verbose mpv log. OSD reads for example `Playlist: Explorer folder order (by name, Z-A)`.
++- **Auto sort:** `playlist-sort.lua` gates `prefetch-playlist` synchronously in `on_before_start_file`, waits for `file-loaded`, debounces `playlist-count` (~150ms), then fills keys off the playback path (`file_info` 20; Length/`duration` via async per-directory `media-durations.ps1` skipping the actively playing file + bounded-parallel async `ffprobe.exe` fallback) and applies order with one `playlist-reorder` using a comma-separated index string (not a Lua string-list table; batched `playlist-move` of 8 if that command is missing) before restoring prefetch and retargeting. It waits for `user-data/playlist/sort-restored` (`remember-rtx.lua` always publishes a valid `sort-mode`, default mtime/false). Fingerprint is the ordered stable playlist entry IDs (`playlist/N/id`, filename/occurrence fallback); playback and removed-only deletions keep the order, an insert or order change triggers the next sort check, and a restore with a different mode re-sorts. Directory autocreate itself is still filename/natural order until that sort runs. Fingerprint is cleared when count drops below 2. A menu sort before siblings exist stores `pending_manual_mode` and OSD-says it will sort when ready (applied once count >= 2). `start-file` cancels in-flight work (aborting active `ffprobe` handles while keeping same-folder `media-durations.ps1` warm) and clears `pending_manual_mode` so a new open is not delayed.
++- **Playlist submenu:** Explorer Order (uses the live Explorer window's sort and view order for the opened folder; no ↑/↓ arrow), then Random (shuffle), By Name, By Modify Date, By Date Created (`ctime` on Windows), By File Size, **By Length** (internal mode `duration`; async Windows Shell `media-durations.ps1` + async `ffprobe.exe` fallback). Items stay open (`keep_open`), mark the active mode with a ✓ prefix, and redraw when `user-data/playlist/sort-mode` / `sort-descending` change. Clicks send `script-message-to playlist_sort` (the client name for `playlist-sort.lua`; `length` is accepted as an alias for `duration`). A manual sort publishes the chosen mode immediately so the arrow moves before reorder finishes; menu actions show OSD, auto-sort does not.
++- **Explorer order (`explorer`):** `playlist-sort.lua` resolves the current file's directory through `explorer-sort.ps1` (`Shell.Application` → first window whose `Folder.Self.Path` matches case-insensitively → `Document.SortColumns` + UTF-8 non-folder basenames from `Folder.Items()`) and maps the primary column (`System.ItemNameDisplay`, `System.DateModified`, `System.DateCreated`, `System.Size`, `System.Media.Duration`; `-` prefix = descending). When all playlist entries match Explorer's live view order, `playlist-sort.lua` applies that order directly with zero `stat()` or duration probes. The lookup is async-only (`mp.command_native_async`), starts as soon as the directory about to play is known (`on_before_start_file` hook, `user-data/playlist/sort-mode` change, or manual request), and never blocks the load path; only the hook's prefetch-gate property write stays synchronous. One in-memory lookup per directory per mpv session (success and failure memoized, no disk persistence), with manual **Explorer Order** clicks refreshing the cached entry and waiting up to `EXPLORER_WAIT_SEC` (1.5 s) before falling back. If an auto lookup is not in yet, the pass waits up to 1.5 s, then uses the fallback; a late success triggers a silent re-sort. No matching window, empty `SortColumns`, unsupported column, or helper failure also falls back to `user-data/playlist/fallback-mode` / `fallback-descending` (default `mtime` ascending, or the last concrete manual mode). `explorer-sort.ps1` exits 0 (found; UTF-8 stdout line 1 `SortColumns`, lines 2..N ordered basenames), 2 (folder not open - expected/common), or 1 (real error); it scans multiple windows, skips IE-mode/busy windows, and writes one `explorer-sort: ...` stderr reason line for 1/2 that reaches the verbose mpv log. OSD reads for example `Playlist: Explorer folder order (by length, shortest first)`.
+ - **RTX Features submenu:** toggle RTX VSR (Super Resolution) and RTX HDR on/off; state written to `user-data/rtx/{vsr,hdr}-enabled` and read by `rtx-video-auto.lua` (including during PIP).
+ - **Render Detail submenu:** switch between `detail-high`, `detail-medium`, and `detail-low` mpv profiles; state is `user-data/detail/mode` (`nil` means high detail) and is restored by `remember-rtx.lua`. `mpv.conf` loads `profile=detail-high` as the startup baseline, so Quick Menu only applies a profile on a switch (a High start keeps command-line render options) and applies it before publishing the mode. High Detail: `ewa_lanczos4sharpest` with `scale-antiring`/`cscale-antiring=0.8`, `dscale=hermite`, `error-diffusion` / `dither-depth=auto`, two-pass deband (see [tuning notes](Reference/QUICK_MENU.md#render-detail-tuning)), `hdr-contrast-smoothness=3.0`; Medium Detail: balanced `lanczos`/`hermite`, fruit dither, `hdr-compute-peak=auto` (on under gpu-next/d3d11), no deband; Low Detail: bilinear, no dither/peak detection/deband (RTX VSR/HDR unchanged); tone-mapping `bt.2446a` stays global. Coverage: `tests/render-detail-regression.lua`.
+ - **Subtitles submenu:** adjust `sub-font-size` by `+2` or `-2`, set color presets, toggle Shadows with a checked menu item, and preserve/default ASS special effects; actions keep the menu open for repeated clicks.
+@@ -103,7 +104,7 @@ AppData/Roaming/mpv/
+ 3. Check `mpv.log` (if enabled) or the mpv console (accessible via backtick `` ` `` key) for errors.
+ 
+ ### Configuration Notes
+-- **PowerShell:** Used for file deletion (file locks, specialized path characters) and the `explorer` sort lookup (`explorer-sort.ps1`); both pass explicit `args`. Deletion uses the synchronous `mp.command_native` subprocess; the Explorer lookup uses `mp.command_native_async`, so it never delays a file open.
++- **PowerShell:** Used for file deletion (file locks, specialized path characters), the `explorer` sort/view-order lookup (`explorer-sort.ps1`), and batch Windows Shell video length lookup (`media-durations.ps1`); all pass explicit `args`. Deletion uses the synchronous `mp.command_native` subprocess; both playlist-sort helpers (and fallback `ffprobe.exe`) use `mp.command_native_async`, so they never delay a file open.
+ - **Theme:** `modernz` provides the UI; config is in `scripts-opts/modernz.conf`. With `vidscale=auto`, `osc_init()` keeps 1:1 OSC pixels when OSD height is below the 720p canvas so the seekbar stays readable in small windows (PIP or manual resize).
+ - **GPU / RTX path (unchanged):** `vo=gpu-next`, `gpu-api=d3d11`, `hwdec=d3d11va` so `d3d11vpp` RTX filters work.
+ - **Buffering (capped):** `demuxer-max-bytes=2048MiB`, `demuxer-max-back-bytes=512MiB`, `demuxer-hysteresis-secs=10`, `cache-pause=yes` (replaces prior multi-GiB caps and `cache-pause=no`). `curl-buffer-size=4MiB`.
+diff --git a/Docs/Reference/QUICK_MENU.md b/Docs/Reference/QUICK_MENU.md
+index e52f3b5..78ba9fd 100644
+--- a/Docs/Reference/QUICK_MENU.md
++++ b/Docs/Reference/QUICK_MENU.md
+@@ -32,7 +32,7 @@ show filenames instead of embedded media titles.
+ 
+ | Root item | Submenu actions |
+ |-----------|-----------------|
+-| **Playlist** | Explorer Order / Random (Shuffle) / By Name / By Modify Date / By Date Created / By File Size / By Duration |
++| **Playlist** | Explorer Order / Random (Shuffle) / By Name / By Modify Date / By Date Created / By File Size / By Length |
+ | **RTX Features** | RTX VSR (toggle) / RTX HDR (toggle; dimmed and non-interactive while the source is already HDR) |
+ | **Render Detail** | High Detail / Medium Detail / Low Detail |
+ | **Subtitles** | Font Size +2 / Font Size -2 / Color presets / Shadows toggle / Special FX preserve/default |
+@@ -40,7 +40,7 @@ show filenames instead of embedded media titles.
+ 
+ - **OSD + sort UI:** `scripts/quick-menu.lua` (pure Lua; menu drawn with `assdraw` into `mp.create_osd_overlay("ass-events")` at **z=10000** so it stays above modernz’s OSC — not legacy `mp.set_osd_ass`)
+ - **Playlist reorder:** `scripts/playlist-sort.lua` (idle auto-sort + `script-message-to playlist_sort sort <mode>`)
+-- **Explorer order:** resolves the loaded file's folder through `explorer-sort.ps1` (live Explorer `Document.SortColumns`, first window whose path matches case-insensitively) and maps the primary column plus its `-` / `+` direction prefix. The lookup is async-only (`mp.command_native_async`, started as soon as the directory about to play is known), so it never blocks the file-open path. One query per directory per mpv session, success and failure both memoized (no disk persistence). If the result is not in yet, a sort pass waits up to 1.5 s, then uses the fallback; a late success silently re-sorts. No matching window, empty `SortColumns`, unsupported column, or helper failure falls back to `user-data/playlist/fallback-mode` / `fallback-descending` (default `mtime` ascending, or the last concrete manual mode).
++- **Explorer order:** resolves the loaded file's folder through `explorer-sort.ps1` (live Explorer `Document.SortColumns` + UTF-8 non-folder basenames from `Folder.Items()`, first window whose path matches case-insensitively) and maps the primary column plus its `-` / `+` direction prefix. When all playlist entries match Explorer's live view order, `playlist-sort.lua` applies it directly without `stat()` or duration probing (including for Explorer's `Length` / `System.Media.Duration` column). The lookup is async-only (`mp.command_native_async`, started as soon as the directory about to play is known), so it never blocks the file-open path. One query per directory per mpv session (success and failure memoized, no disk persistence); clicking **Explorer Order** manually refreshes the cached directory and waits up to 1.5 s instead of prematurely falling back. If an auto result is not in yet, a sort pass waits up to 1.5 s, then uses the fallback; a late success silently re-sorts. No matching window, empty `SortColumns`, unsupported column, or helper failure falls back to `user-data/playlist/fallback-mode` / `fallback-descending` (default `mtime` ascending, or the last concrete manual mode).
+ - **RTX state** is shared with `rtx-video-auto.lua` via `user-data/rtx/{vsr,hdr}-enabled`. Toggles apply during PIP as well; `rtx-video-auto.lua` rebuilds the `d3d11vpp` vf from that user-data (see [`RTX_VIDEO.md`](RTX_VIDEO.md) for PIP + `pip_vsr_scale_cache`). `remember-rtx.lua` persists both toggles. `rtx-video-auto.lua` also publishes session-only `user-data/rtx/hdr-source` (true when the current source gamma is pq/hlg). While it is true, the **RTX HDR** row renders dimmed and ignores clicks so it cannot misread as enabled; the stored `user-data/rtx/hdr-enabled` preference is left untouched and still applies to SDR content.
+ - **Render detail state** uses `user-data/detail/mode`; `nil` means High Detail. Selecting a mode applies the matching `mpv.conf` profile (`detail-high`, `detail-medium`, or `detail-low`) *before* publishing the mode, so observers such as `rtx-video-auto.lua` never see a mode ahead of its scalers; RTX VSR/HDR toggles are not changed. `remember-rtx.lua` restores the choice on the next run.
+ - **Startup baseline:** the top level of `mpv.conf` loads `profile=detail-high`, and `quick-menu.lua` starts with High marked as applied. A `nil`/`"high"` start therefore applies nothing (command-line render options such as `--scale` or `--dither-depth` survive); a restored Medium/Low is applied once. The three profiles set every option another profile changes and nest no other profile, so a mode yields the same options whatever mode came before.
+@@ -150,7 +150,7 @@ PLAYLIST_MENU = {
+     { label = "By Modify Date",   action = fn, checked = fn, keep_open = true },
+     { label = "By Date Created",  action = fn, checked = fn, keep_open = true },
+     { label = "By File Size",     action = fn, checked = fn, keep_open = true },
+-    { label = "By Duration",      action = fn, checked = fn, keep_open = true },
++    { label = "By Length",        action = fn, checked = fn, keep_open = true }, -- internal mode "duration"
+ }
+ 
+ RTX_MENU = {
+@@ -225,18 +225,24 @@ marks the active mode with a ✓ prefix (concrete modes also show ↑/↓).
+    order produces a different fingerprint for the next sort check. Before
+    applying, the script rechecks the ID sequence so metadata from a changed
+    playlist cannot apply stale indexes.
+-5. Gather keys in idle slices (`file_info` in groups of 20; duration probes
+-   one file per ~40ms, using the playing file's `duration` when it matches),
+-   then apply with one `playlist-reorder` whose argument is a comma-separated
+-   index string (not a Lua string-list table). If that command is missing,
+-   fall back to batched `playlist-move` (groups of 8), matching stable entry
+-   IDs so duplicate filenames do not cause stale-index moves. `start-file`
+-   cancels in-flight work and clears `pending_manual_mode` so a newly opened
+-   file is not delayed.
++5. Gather keys off the playback path (`file_info` in groups of 20; Length /
++   `duration` via async per-directory Windows Shell `media-durations.ps1`
++   skipping the actively playing file whose live `duration` mpv already knows,
++   with bounded-parallel async `ffprobe.exe` fallback for formats without Shell
++   metadata), then apply with one `playlist-reorder` whose argument is a
++   comma-separated index string (not a Lua string-list table) before releasing
++   the initial prefetch gate and retargeting prefetch (`random` shuffle also
++   marks order applied so prefetch retargets cleanly). If `playlist-reorder` is
++   missing, fall back to batched `playlist-move` (groups of 8), matching stable
++   entry IDs so duplicate filenames do not cause stale-index moves. `start-file`
++   cancels in-flight work (aborting active `ffprobe` handles while letting a
++   same-folder `media-durations.ps1` finish into `duration_cache`) and clears
++   `pending_manual_mode` so a newly opened file is not delayed.
+ 
+ When the saved mode is `explorer`, preference resolution uses the async lookup
+-(one query per directory per mpv session, success and failure memoized) and
+-maps the window's primary `SortColumns` entry:
++(one query per directory per mpv session, refreshed on manual Explorer Order
++clicks) and maps the window's primary `SortColumns` entry (applying Explorer's
++live `Folder.Items()` order directly whenever all playlist entries match):
+ 
+ | Explorer `SortColumns` entry | Playlist mode | Direction |
+ |------------------------------|---------------|-----------|
+@@ -244,7 +250,7 @@ maps the window's primary `SortColumns` entry:
+ | `System.DateModified` | `mtime` | same |
+ | `System.DateCreated` | `ctime` | same |
+ | `System.Size` | `size` | same |
+-| `System.Media.Duration` | `duration` | same |
++| `System.Media.Duration` | `duration` (By Length) | same |
+ 
+ No matching Explorer window, no `SortColumns` value, an unsupported column, a
+ failed helper, or a result that does not arrive within the 1.5 s wait falls
+@@ -252,25 +258,29 @@ back to `user-data/playlist/fallback-mode` /
+ `user-data/playlist/fallback-descending` (default `mtime` ascending, or the
+ last concrete manual mode); a late success silently re-sorts. Selecting
+ Explorer Order publishes only the logical `explorer` mode; the OSD reads for
+-example `Playlist: Explorer folder order (by name, Z-A)`. The helper is
+-invoked as
++example `Playlist: Explorer folder order (by length, shortest first)`. The
++helper is invoked as
+ `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File
+-<path> -LiteralPath <folder>`; exit 0 prints the raw `SortColumns` string,
+-exit 2 means the folder is not open in any Explorer window (expected/common),
+-and exit 1 is a real error (bad argument, COM failure, empty `SortColumns`),
+-with one `explorer-sort: ...` stderr reason line for 1 and 2 that
+-`playlist-sort.lua` logs (verbose). Multiple windows are scanned; windows
+-without a shell folder (IE mode/busy) are skipped, and per-window COM errors
+-do not abort the scan.
+-
+-Manual menu sorts use `script-message-to playlist_sort sort <mode>`. The
+-script publishes the chosen mode immediately so the menu arrow moves before
+-the reorder finishes, and still shows OSD. If the folder sibling list is not
+-in yet (`playlist-count` < 2), it stores `pending_manual_mode` and OSD-says
+-it will sort when ready; the sort runs once the set is large enough. Default is modify date ascending. Name compares basenames case-insensitively, puts punctuation before digits and letters, and compares digit runs numerically (for example, 2 before 10);
+-mtime/ctime/size use `utils.file_info(expand-path)`; duration uses
+-`ffprobe.exe` off the playback path; random is `playlist-shuffle`. Missing
+-stats sort first (key `0`).
++<path> -LiteralPath <folder>`; exit 0 prints the raw `SortColumns` string on
++line 1 and UTF-8 non-folder basenames on lines 2..N, exit 2 means the folder is
++not open in any Explorer window (expected/common), and exit 1 is a real error
++(bad argument, COM failure, empty `SortColumns`), with one `explorer-sort: ...`
++stderr reason line for 1 and 2 that `playlist-sort.lua` logs (verbose).
++Multiple windows are scanned; windows without a shell folder (IE mode/busy) are
++skipped, and per-window COM errors do not abort the scan.
++
++Manual menu sorts use `script-message-to playlist_sort sort <mode>` (`length`
++is accepted as an alias for `duration`). The script publishes the chosen mode
++immediately so the menu arrow moves before the reorder finishes, and still
++shows OSD. If the folder sibling list is not in yet (`playlist-count` < 2), it
++stores `pending_manual_mode` and OSD-says it will sort when ready; the sort
++runs once the set is large enough. Default is modify date ascending. Name
++compares basenames case-insensitively, puts punctuation before digits and
++letters, and compares digit runs numerically (for example, 2 before 10);
++mtime/ctime/size use `utils.file_info(expand-path)`; Length (`duration`) uses
++async Windows Shell `media-durations.ps1` with bounded-parallel async
++`ffprobe.exe` fallback; random is `playlist-shuffle`. Missing stats sort first
++(key `0`).
+ 
+ ### Key Bindings
+ 
+@@ -293,7 +303,7 @@ mp.add_forced_key_binding("ESC",       "quick-menu-cancel", close_menu)
+ ## Limitations
+ 
+ - Mtime / created-time / file-size sorts still `stat` files, but in idle batches so the current and next files are not blocked
+-- Duration sort probes with `ffprobe.exe` one file at a time in idle; missing `ffprobe.exe`, unreadable files, URLs, or missing duration use key `0`
++- Length (`duration`) sort reads Windows Shell `System.Media.Duration` asynchronously in one batch via `media-durations.ps1` (reusing an open Explorer window's folder when present and skipping the playing file), falling back to bounded-parallel async `ffprobe.exe` only for files without Shell metadata; missing `ffprobe.exe`, unreadable files, URLs, or missing duration use key `0`
+ - One panel stack only; the menu cannot be open twice simultaneously
+ - Playlist paths and playback positions are not persisted; only the sorting
+   preference is remembered
+@@ -332,4 +342,5 @@ mp.add_forced_key_binding("ESC",       "quick-menu-cancel", close_menu)
+ | `scripts/playlist-sort.lua` | Idle auto-sort and `script-message` sort |
+ | `scripts/rtx-video-auto.lua` | Reads `user-data/rtx/` state; applies `d3d11vpp` filter |
+ | `scripts/remember-rtx.lua` | Persists RTX, detail, playlist-sort, and fallback selections |
+-| `explorer-sort.ps1` | Live Explorer `SortColumns` lookup for `explorer` mode (exit 0 found, 2 folder not open, 1 real error) |
++| `explorer-sort.ps1` | Live Explorer `SortColumns` + UTF-8 view order lookup for `explorer` mode (exit 0 found, 2 folder not open, 1 real error) |
++| `media-durations.ps1` | Async batch Windows Shell `System.Media.Duration` lookup for `By Length` (`duration`) mode |
+diff --git a/Docs/Reference/REMEMBER_SETTINGS.md b/Docs/Reference/REMEMBER_SETTINGS.md
+index a7cf710..4918b99 100644
+--- a/Docs/Reference/REMEMBER_SETTINGS.md
++++ b/Docs/Reference/REMEMBER_SETTINGS.md
+@@ -21,7 +21,7 @@ position, PIP state, pause state, tracks, or command-line/file-local options.
+ Volume and mute remain owned by `remember-volume.lua`.
+ 
+ Supported playlist modes are Explorer, Random, Name, Modify Date, Date Created,
+-File Size, and Duration. `explorer` is stored as a logical mode; the concrete
++File Size, and Length (stored internally as `duration`). `explorer` is stored as a logical mode; the concrete
+ column and direction come from the live Explorer window at sort time and fall
+ back to the saved fallback mode/direction when no window matches. Random means
+ a new shuffle is performed for each distinct playlist set.
+diff --git a/explorer-sort.ps1 b/explorer-sort.ps1
+index 534d903..4f4f8dc 100644
+--- a/explorer-sort.ps1
++++ b/explorer-sort.ps1
+@@ -1,12 +1,14 @@
+-# explorer-sort.ps1 - read the primary sort column of the Explorer window that
+-# shows a given folder, for playlist-sort.lua's "explorer" order.
++# explorer-sort.ps1 - read the primary sort column and live item order of the
++# Explorer window that shows a given folder, for playlist-sort.lua's "explorer"
++# order.
+ #
+ # Usage:
+ #   powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass
+ #                  -File explorer-sort.ps1 -LiteralPath <folder>
+ #
+-# Machine-readable outcome:
+-#   0  found; stdout is the raw SortColumns string, e.g. "prop:...;"
++# Machine-readable outcome (UTF-8 stdout without BOM):
++#   0  found; line 1 is the raw SortColumns string, e.g. "prop:...;"
++#      lines 2..N (optional) are non-folder basenames in Explorer's live order
+ #   2  the folder is not open in any Explorer window (expected/common)
+ #   1  real error (bad argument, COM failure, empty SortColumns)
+ # stderr carries exactly one "explorer-sort: ..." reason line for 1 and 2.
+@@ -21,13 +23,18 @@ param(
+ )
+ 
+ $ErrorActionPreference = 'Stop'
++[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+ 
+ function Get-NormalizedPath([string]$Path) {
+     if ([string]::IsNullOrWhiteSpace($Path)) { return '' }
++    $trimmed = $Path.Trim()
++    if ($trimmed -match '^[A-Za-z]:$') {
++        $trimmed = $trimmed + '\'
++    }
+     try {
+-        return [IO.Path]::GetFullPath($Path.Trim()).TrimEnd('\')
++        return [IO.Path]::GetFullPath($trimmed).TrimEnd('\')
+     } catch {
+-        return $Path.Trim().TrimEnd('\')
++        return $trimmed.TrimEnd('\')
+     }
+ }
+ 
+@@ -82,7 +89,35 @@ foreach ($window in $windows) {
+     if ([string]::IsNullOrEmpty($sort)) {
+         Write-Reason 1 ('empty SortColumns for ' + $path)
+     }
+-    Write-Output $sort
++
++    $sb = New-Object System.Text.StringBuilder
++    [void]$sb.Append($sort).Append("`n")
++    try {
++        $items = $folder.Items()
++        if ($null -ne $items) {
++            foreach ($item in $items) {
++                if ($null -eq $item) { continue }
++                try {
++                    if ($item.IsFolder) { continue }
++                    $itemPath = $item.Path
++                    $name = if (-not [string]::IsNullOrEmpty($itemPath)) {
++                        [IO.Path]::GetFileName($itemPath)
++                    } else {
++                        $item.Name
++                    }
++                    if (-not [string]::IsNullOrEmpty($name)) {
++                        [void]$sb.Append($name).Append("`n")
++                    }
++                } catch {
++                    continue
++                }
++            }
++        }
++    } catch {
++        # SortColumns alone is still valid; let playlist-sort fall back to keys.
++    }
++
++    [Console]::Out.Write($sb.ToString())
+     exit 0
+ }
+ 
+diff --git a/b/media-durations.ps1 b/media-durations.ps1
+new file mode 100644
+index 0000000..c1e5552
+--- /dev/null
++++ b/media-durations.ps1
+@@ -0,0 +1,137 @@
++# media-durations.ps1 - batch-read Windows Shell System.Media.Duration values
++# for a folder, used by playlist-sort.lua's "By Length" (duration) sort mode.
++#
++# Usage:
++#   powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass
++#                  -File media-durations.ps1 -LiteralPath <folder>
++#                  [-SkipName <basename>]
++#
++# Machine-readable outcome (UTF-8 stdout without BOM):
++#   0  ok; each line is "<seconds>\t<basename>" for files with positive length
++#   1  real error (bad argument, COM failure, folder unavailable)
++# stderr carries one "media-durations: ..." reason line on error.
++#
++# Reuses an open Explorer window's shell Folder when available (warming from
++# Explorer's property cache), otherwise opens the folder via NameSpace().
++# Skips -SkipName (the currently playing file) so active downloads on a remote
++# mount are never touched.
++
++param(
++    [Parameter(Mandatory = $true)]
++    [string]$LiteralPath,
++
++    [string]$SkipName = ''
++)
++
++$ErrorActionPreference = 'Stop'
++[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
++
++function Get-NormalizedPath([string]$Path) {
++    if ([string]::IsNullOrWhiteSpace($Path)) { return '' }
++    $trimmed = $Path.Trim()
++    if ($trimmed -match '^[A-Za-z]:$') {
++        $trimmed = $trimmed + '\'
++    }
++    try {
++        return [IO.Path]::GetFullPath($trimmed).TrimEnd('\')
++    } catch {
++        return $trimmed.TrimEnd('\')
++    }
++}
++
++function Write-Reason([int]$Code, [string]$Message) {
++    [Console]::Error.WriteLine('media-durations: ' + $Message)
++    exit $Code
++}
++
++$target = Get-NormalizedPath $LiteralPath
++if ($target -eq '') {
++    Write-Reason 1 'empty folder path'
++}
++
++try {
++    $shell = New-Object -ComObject Shell.Application
++} catch {
++    Write-Reason 1 ('cannot create Shell.Application: ' + $_.Exception.Message)
++}
++
++$folder = $null
++try {
++    foreach ($window in @($shell.Windows())) {
++        if ($null -eq $window) { continue }
++        try {
++            $document = $window.Document
++            if ($null -eq $document) { continue }
++            $cand = $document.Folder
++            if ($null -eq $cand) { continue }
++            $self = $cand.Self
++            if ($null -eq $self) { continue }
++            $path = $self.Path
++            if ([string]::IsNullOrEmpty($path)) { continue }
++            if ([string]::Equals((Get-NormalizedPath $path), $target,
++                                 [StringComparison]::OrdinalIgnoreCase)) {
++                $folder = $cand
++                break
++            }
++        } catch {
++            continue
++        }
++    }
++} catch {
++    # Fall through to NameSpace().
++}
++
++if ($null -eq $folder) {
++    $nsPath = if ($target -match '^[A-Za-z]:$') { $target + '\' } else { $target }
++    try {
++        $folder = $shell.NameSpace($nsPath)
++    } catch {
++        Write-Reason 1 ('cannot open folder ' + $nsPath + ': ' + $_.Exception.Message)
++    }
++}
++
++if ($null -eq $folder) {
++    Write-Reason 1 ('folder unavailable: ' + $target)
++}
++
++$inv = [Globalization.CultureInfo]::InvariantCulture
++$sb = New-Object System.Text.StringBuilder
++$hasSkip = -not [string]::IsNullOrEmpty($SkipName)
++
++try {
++    $items = $folder.Items()
++} catch {
++    Write-Reason 1 ('cannot enumerate items in ' + $target + ': ' + $_.Exception.Message)
++}
++
++if ($null -ne $items) {
++    foreach ($item in $items) {
++        if ($null -eq $item) { continue }
++        try {
++            if ($item.IsFolder) { continue }
++            $itemPath = $item.Path
++            $name = if (-not [string]::IsNullOrEmpty($itemPath)) {
++                [IO.Path]::GetFileName($itemPath)
++            } else {
++                $item.Name
++            }
++            if ([string]::IsNullOrEmpty($name)) { continue }
++            if ($hasSkip -and [string]::Equals($name, $SkipName,
++                                               [StringComparison]::OrdinalIgnoreCase)) {
++                continue
++            }
++            $raw = $item.ExtendedProperty('System.Media.Duration')
++            if ($null -eq $raw) { continue }
++            $ticks = [System.Convert]::ToDouble($raw, $inv)
++            $sec = $ticks / 10000000.0
++            if ($sec -gt 0) {
++                [void]$sb.Append($sec.ToString('R', $inv)).Append("`t").Append($name).Append("`n")
++            }
++        } catch {
++            continue
++        }
++    }
++}
++
++[Console]::Out.Write($sb.ToString())
++exit 0
+diff --git a/scripts/playlist-sort.lua b/scripts/playlist-sort.lua
+index 10705d5..a51aaa1 100644
+--- a/scripts/playlist-sort.lua
++++ b/scripts/playlist-sort.lua
+@@ -3,8 +3,10 @@
+ 
+   Core --autocreate-playlist stays in natural filename order. This script
+   reorders after the current file has started and the sibling list is in.
+-  Keys are filled in idle slices; the playlist is applied with one
+-  playlist-reorder so prefetch is not retargeted per entry.
++  Keys are filled off the playback path (async Explorer view order, async
++  batch Windows Shell durations with async ffprobe fallback, or idle stat
++  slices); the playlist is applied with one playlist-reorder so prefetch is
++  not retargeted per entry.
+ 
+   Explorer order lookup (async): explorer-sort.ps1 is spawned with
+   mp.command_native_async, never with the synchronous mp.command_native.
+@@ -13,19 +15,22 @@
+   file's open would wait for PowerShell (measured ~0.7 s). The query starts
+   as soon as the directory that is about to play is known (the
+   on_before_start_file hook, a sort-mode change, or a manual Explorer
+-  request). If the result is not in yet, an auto sort pass waits up to
+-  EXPLORER_WAIT_SEC (1.5 s, bounded) for it and then uses fallback-mode;
+-  a late success is re-applied silently. The wait keeps a fast autocreate
+-  from paying a full fallback stat pass moments before the result lands.
+-  Only the prefetch gate property write in the hook stays synchronous, by
+-  design.
+-
+-  Explorer lookup cache policy: in-memory, keyed by the normalized
+-  directory; one lookup per directory per mpv session, and both success
+-  and failure are memoized, so advancing through a folder costs at most
+-  one async PowerShell call. Results are deliberately not persisted to
+-  disk: a stale on-disk order could keep shadowing a fresh query, and the
+-  async lookup no longer delays any file open.
++  request). explorer-sort.ps1 emits SortColumns on line 1 and Explorer's
++  live non-folder basenames on lines 2..N (UTF-8), so when all playlist
++  entries match that view, Explorer Order (including Length / Duration)
++  applies directly with zero stat() or ffprobe calls. If the result is not
++  in yet, a sort pass waits up to EXPLORER_WAIT_SEC (1.5 s, bounded) for it
++  and then uses fallback-mode; a late success is re-applied silently. Only
++  the prefetch gate property write in the hook stays synchronous, by design.
++
++  Length (duration) lookup (async): when sorting by length ("duration")
++  without a complete Explorer view order, media-durations.ps1 batch-reads
++  Windows Shell System.Media.Duration once per directory asynchronously
++  (skipping the actively playing file, whose duration mpv already knows).
++  Any remaining files without Shell metadata fall back to bounded-parallel
++  async ffprobe.exe calls (never blocking the script thread or file opens).
++  Prefetch remains gated until the final order is applied (or end-file) so
++  mpv does not prefetch wrong-order files during sorting.
+ ]]
+ 
+ local msg = require("mp.msg")
+@@ -36,8 +41,8 @@ local RESTORE_WAIT_SEC = 1.5
+ local MOVE_BATCH = 8
+ local STAT_BATCH = 20
+ local IDLE_SEC = 0.01
+-local DURATION_IDLE_SEC = 0.04
+ local EXPLORER_WAIT_SEC = 1.5
++local DURATION_MAX_CONCURRENT = 4
+ 
+ local VALID_SORT_MODES = {
+     random = true, name = true, mtime = true, ctime = true,
+@@ -74,6 +79,7 @@ local in_flight_mode = nil
+ local in_flight_logical = nil
+ local in_flight_desc = nil
+ local in_flight_pl_id = nil
++local in_flight_async_cmds = {}
+ local sort_in_flight = false
+ local pending_manual_mode = nil
+ local have_file = false
+@@ -81,6 +87,7 @@ local restore_deadline = mp.get_time() + RESTORE_WAIT_SEC
+ local debounce_timer = nil
+ local job_gen = 0
+ local duration_cache = {}
++local shell_duration_cache = {}
+ local prefetch_gate_active = false
+ local prefetch_gate_original = nil
+ local prefetch_gate_realtime_original = nil
+@@ -108,6 +115,20 @@ local function normalize_path(p)
+     return p
+ end
+ 
++local function path_cache_key(path)
++    if type(path) ~= "string" or path == "" then return "" end
++    if is_url(path) then return path end
++    local norm = normalize_path(path)
++    if norm == "" then return "" end
++    return (norm:gsub("/", "\\")):lower()
++end
++
++local function abort_async(handle)
++    if handle ~= nil and mp.abort_async_command then
++        pcall(mp.abort_async_command, handle)
++    end
++end
++
+ -- Re-issues the identity playlist-reorder that asks the core to re-run its
+ -- prefetch decision. Only call while a file is playing: with mpctx->playing
+ -- NULL (end-file / start-file transition) the core opens the entry AFTER the
+@@ -120,7 +141,7 @@ local function kick_prefetch_retarget()
+         order[#order + 1] = tostring(i)
+     end
+     local _, command_err = mp.command_native({
+-        _name = "playlist-reorder",
++        name = "playlist-reorder",
+         order = table.concat(order, ","),
+     })
+     -- Some successful void commands return nil, nil in this build.
+@@ -389,9 +410,9 @@ local function fallback_sort_preference()
+     return mode, descending
+ end
+ 
+--- Keyed by normalized directory. Entry = { queried, pending, result,
++-- Keyed by normalized directory. Entry = { queried, pending, handle, result,
+ -- started } where result is nil while pending, false after a failure, or a
+--- mode/desc table after a success.
++-- { mode, descending, order_map?, order_dir_key? } table after a success.
+ local explorer_cache = {}
+ 
+ local function dir_of_path(path)
+@@ -402,6 +423,9 @@ local function dir_of_path(path)
+     if type(dir) ~= "string" or dir == "" then
+         return nil
+     end
++    if dir:match("^%a:$") then
++        dir = dir .. "\\"
++    end
+     return dir
+ end
+ 
+@@ -411,7 +435,7 @@ end
+ 
+ local function explorer_cache_key(dir)
+     if type(dir) ~= "string" or dir == "" then return nil end
+-    return (normalize_path(dir):gsub("[/\\]+$", "")):lower()
++    return (normalize_path(dir):gsub("/", "\\"):gsub("\\+$", "")):lower()
+ end
+ 
+ -- on_before_start_file runs before "path" switches to the new file, so ask
+@@ -438,6 +462,37 @@ local function parse_explorer_sort(sort_string)
+     return { mode = mode, descending = direction == "-" }
+ end
+ 
++-- Parses explorer-sort.ps1 stdout: line 1 is SortColumns, lines 2..N are
++-- optional non-folder basenames in Explorer's live view order.
++local function parse_explorer_output(stdout, dir_key)
++    if type(stdout) ~= "string" or stdout == "" then return nil end
++    local first_line = nil
++    local order_map = nil
++    local rank = 0
++    for line in (stdout .. "\n"):gmatch("(.-)\n") do
++        line = line:gsub("\r$", "")
++        if not first_line then
++            if line:match("%S") then
++                first_line = line
++            end
++        elseif line ~= "" then
++            if not order_map then order_map = {} end
++            local lower = line:lower()
++            if not order_map[lower] then
++                rank = rank + 1
++                order_map[lower] = rank
++            end
++        end
++    end
++    local resolved = parse_explorer_sort(first_line)
++    if not resolved then return nil end
++    if order_map and rank > 0 then
++        resolved.order_map = order_map
++        resolved.order_dir_key = dir_key
++    end
++    return resolved
++end
++
+ -- Returns the helper's reason line. error_string is always present and is
+ -- "" on success, which is truthy in Lua, so each field must be checked for
+ -- non-whitespace content before use.
+@@ -463,20 +518,31 @@ local function log_explorer_failure(dir, status, reason)
+     msg.verbose(text)
+ end
+ 
+--- Starts (or reuses) the async lookup for dir. Returns the cached result:
+--- nil while the lookup is running, false after a failed lookup, or a
+--- { mode = ..., descending = ... } table after a successful one. A success
+--- re-triggers the auto sort so a fallback pass is corrected.
+-local function request_explorer_sort(dir)
++-- Starts (or reuses) the async lookup for dir. Pass force_refresh=true on an
++-- explicit manual "Explorer Order" click to re-sync with Explorer's current
++-- window state. Returns nil while pending, false after failure, or a resolved
++-- { mode, descending, order_map?, order_dir_key? } table after success.
++local function request_explorer_sort(dir, force_refresh)
+     local key = explorer_cache_key(dir)
+     if not key then return nil end
+-    local entry = explorer_cache[key]
+-    if entry then
+-        if entry.pending or entry.queried then return entry.result end
+-    else
+-        entry = { queried = true, pending = true, result = nil,
+-                  started = mp.get_time() }
+-        explorer_cache[key] = entry
++    local existing = explorer_cache[key]
++    if existing then
++        if force_refresh then
++            abort_async(existing.handle)
++            explorer_cache[key] = nil
++        elseif existing.pending or existing.queried then
++            return existing.result
++        end
++    end
++
++    local entry = { queried = true, pending = true, handle = nil, result = nil,
++                    started = mp.get_time() }
++    explorer_cache[key] = entry
++
++    if not mp.command_native_async then
++        entry.pending = false
++        entry.result = false
++        return false
+     end
+ 
+     local script_path = mp.command_native(
+@@ -485,16 +551,18 @@ local function request_explorer_sort(dir)
+         entry.pending = false
+         entry.result = false
+         msg.warn("playlist-sort: cannot locate explorer-sort.ps1")
+-        return nil
++        return false
+     end
+ 
+     local function on_done(success, result, error)
++        if explorer_cache[key] ~= entry then return end
+         entry.pending = false
++        entry.handle = nil
+         local resolved = nil
+         if success and type(result) == "table" then
+             local status = tonumber(result.status)
+             if status == 0 then
+-                resolved = parse_explorer_sort(result.stdout)
++                resolved = parse_explorer_output(result.stdout, key)
+                 if not resolved then
+                     log_explorer_failure(dir, status, "unrecognized output: " ..
+                         tostring(result.stdout or ""))
+@@ -510,12 +578,15 @@ local function request_explorer_sort(dir)
+         if resolved then
+             msg.verbose("playlist-sort: explorer sort for " .. dir .. ": " ..
+                         resolved.mode ..
+-                        (resolved.descending and " desc" or " asc"))
++                        (resolved.descending and " desc" or " asc") ..
++                        (resolved.order_map and " (live view order)" or ""))
++            schedule_auto_sort()
++        elseif have_file or pending_manual_mode == EXPLORER_MODE then
+             schedule_auto_sort()
+         end
+     end
+ 
+-    mp.command_native_async({
++    local handle = mp.command_native_async({
+         name = "subprocess",
+         playback_only = false,
+         capture_stdout = true,
+@@ -532,14 +603,15 @@ local function request_explorer_sort(dir)
+             dir,
+         },
+     }, on_done)
++    if entry.pending then
++        entry.handle = handle
++    end
+     msg.verbose("playlist-sort: querying Explorer sort for " .. dir)
+-    return nil
++    return entry.result
+ end
+ 
+--- Returns the concrete mode/direction. The third value is true only when the
+--- Explorer lookup is a memoized failure, so this fallback order will stick
+--- for the session; a pending lookup returns false and is re-applied when the
+--- async result lands.
++-- Returns concrete mode, concrete descending, memoized-failure flag, and the
++-- resolved Explorer table (with optional live order_map) when available.
+ local function resolve_explorer_preference()
+     local dir = explorer_focus_dir()
+     local resolved = nil
+@@ -549,10 +621,10 @@ local function resolve_explorer_preference()
+         resolved = request_explorer_sort(dir)
+     end
+     if resolved and resolved.mode then
+-        return resolved.mode, resolved.descending, false
++        return resolved.mode, resolved.descending, false, resolved
+     end
+     local mode, descending = fallback_sort_preference()
+-    return mode, descending, resolved == false
++    return mode, descending, resolved == false, nil
+ end
+ 
+ -- Called from the on_before_start_file hook and on sort-mode changes. The
+@@ -568,14 +640,16 @@ local function maybe_start_explorer_query()
+     end
+ end
+ 
+--- Defer an auto sort pass for a short, bounded time while the Explorer
+--- lookup for the current directory is still running. Without this, a fast
+--- autocreate (directory metadata already hot) can fall back to mtime just
+--- before the lookup lands and pay a full stat pass. After EXPLORER_WAIT_SEC
+--- the fallback is used for that pass; a later success still re-triggers the
+--- sort, so this only trades a bounded delay for a likely cheaper pass.
++-- Defer a sort pass for a short, bounded time while the Explorer lookup for
++-- the current directory is still running. Without this, a fast autocreate
++-- (directory metadata already hot) can fall back just before the lookup lands
++-- and pay an unnecessary key-fill pass. After EXPLORER_WAIT_SEC the fallback
++-- is used for that pass; a later success still re-triggers the sort.
+ local function explorer_query_waits()
+-    if saved_sort_preference() ~= EXPLORER_MODE then return false end
++    if saved_sort_preference() ~= EXPLORER_MODE
++       and pending_manual_mode ~= EXPLORER_MODE then
++        return false
++    end
+     local dir = explorer_focus_dir()
+     local key = dir and explorer_cache_key(dir) or nil
+     local entry = key and explorer_cache[key] or nil
+@@ -586,10 +660,11 @@ end
+ local function effective_preference()
+     local mode, descending = saved_sort_preference()
+     if mode == EXPLORER_MODE then
+-        local concrete, concrete_desc, failed = resolve_explorer_preference()
+-        return EXPLORER_MODE, concrete, concrete_desc, failed
++        local concrete, concrete_desc, failed, info =
++            resolve_explorer_preference()
++        return EXPLORER_MODE, concrete, concrete_desc, failed, info
+     end
+-    return mode, mode, descending, false
++    return mode, mode, descending, false, nil
+ end
+ 
+ local function restore_ready()
+@@ -601,6 +676,10 @@ end
+ 
+ local function cancel_job()
+     job_gen = job_gen + 1
++    for handle in pairs(in_flight_async_cmds) do
++        in_flight_async_cmds[handle] = nil
++        abort_async(handle)
++    end
+     sort_in_flight = false
+     in_flight_fp = nil
+     in_flight_expected_fp = nil
+@@ -678,7 +757,7 @@ end
+ 
+ local EXPLORER_MODE_LABELS = {
+     name = "by name", mtime = "by modify date", ctime = "by date created",
+-    duration = "by duration", size = "by file size", random = "shuffled",
++    duration = "by length", size = "by file size", random = "shuffled",
+ }
+ 
+ local function show_sorted_osd(mode, descending, logical_mode)
+@@ -695,7 +774,7 @@ local function show_sorted_osd(mode, descending, logical_mode)
+     local osd = (mode == "name" and "Playlist: sorted by name")
+         or (mode == "mtime" and "Playlist: sorted by modify date")
+         or (mode == "ctime" and "Playlist: sorted by date created")
+-        or (mode == "duration" and "Playlist: sorted by duration")
++        or (mode == "duration" and "Playlist: sorted by length")
+         or (mode == "size" and "Playlist: sorted by file size")
+         or (mode == "random" and "Playlist: shuffled")
+     local direction = sort_direction_label(mode, descending)
+@@ -712,6 +791,7 @@ local function finish_sort(mode, descending, silent, fp)
+     last_applied_desc = descending
+     sort_in_flight = false
+     in_flight_fp = nil
++    in_flight_expected_fp = nil
+     in_flight_mode = nil
+     in_flight_logical = nil
+     in_flight_desc = nil
+@@ -871,45 +951,146 @@ end
+ local function playing_duration(filename)
+     local path = mp.get_property("path")
+     if type(path) ~= "string" or path == "" then return nil end
+-    if filename ~= path and normalize_path(filename) ~= normalize_path(path) then
++    if filename ~= path and path_cache_key(filename) ~= path_cache_key(path) then
+         return nil
+     end
+-    return mp.get_property_number("duration")
++    local d = mp.get_property_number("duration")
++    if d and d > 0 then return d end
++    return nil
+ end
+ 
+-local function duration_seconds(filename)
+-    if type(filename) ~= "string" or filename == "" or is_url(filename) then
+-        return 0
++local function parse_shell_durations(stdout, dir_key)
++    if type(stdout) ~= "string" or stdout == "" or not dir_key then return 0 end
++    local count = 0
++    for line in (stdout .. "\n"):gmatch("(.-)\n") do
++        line = line:gsub("\r$", "")
++        local sec_str, name = line:match("^([^\t]+)\t(.+)$")
++        if sec_str and name and name ~= "" then
++            local sec = tonumber(sec_str)
++            if sec and sec > 0 then
++                duration_cache[dir_key .. "\\" .. name:lower()] = sec
++                count = count + 1
++            end
++        end
+     end
+-    local cached = duration_cache[filename]
+-    if cached then return cached end
+-    local live = playing_duration(filename)
+-    if live then
+-        duration_cache[filename] = live
+-        return live
++    return count
++end
++
++local function abort_other_shell_duration_queries(keep_keys)
++    for k, entry in pairs(shell_duration_cache) do
++        if entry.pending and not (keep_keys and keep_keys[k]) then
++            abort_async(entry.handle)
++            entry.handle = nil
++            entry.pending = false
++            entry.queried = false
++            entry.waiters = nil
++            shell_duration_cache[k] = nil
++        end
+     end
+-    local path = normalize_path(filename)
+-    local result = mp.command_native({
++end
++
++-- Starts (or attaches to) one async batch Shell duration query per directory.
++-- Keeps running across file switches in the same folder so cached durations
++-- are never thrown away; always populates duration_cache before waking waiters.
++local function request_shell_durations(dir, skip_name, on_complete)
++    local key = explorer_cache_key(dir)
++    if not key then
++        if on_complete then on_complete() end
++        return
++    end
++    local entry = shell_duration_cache[key]
++    if entry then
++        if entry.pending then
++            if on_complete then
++                entry.waiters[#entry.waiters + 1] = on_complete
++            end
++            return
++        end
++        if entry.queried then
++            if on_complete then on_complete() end
++            return
++        end
++    end
++
++    if not mp.command_native_async then
++        shell_duration_cache[key] = { queried = true, pending = false, failed = true }
++        if on_complete then on_complete() end
++        return
++    end
++
++    local script_path = mp.command_native(
++        { "expand-path", "~~/media-durations.ps1" })
++    if type(script_path) ~= "string" or script_path == "" then
++        shell_duration_cache[key] = { queried = true, pending = false, failed = true }
++        if on_complete then on_complete() end
++        return
++    end
++
++    entry = {
++        queried = true,
++        pending = true,
++        failed = false,
++        handle = nil,
++        waiters = on_complete and { on_complete } or {},
++    }
++    shell_duration_cache[key] = entry
++
++    local args = {
++        "powershell.exe",
++        "-NoProfile",
++        "-NonInteractive",
++        "-ExecutionPolicy",
++        "Bypass",
++        "-File",
++        script_path,
++        "-LiteralPath",
++        dir,
++    }
++    if type(skip_name) == "string" and skip_name ~= ""
++       and skip_name:sub(1, 1) ~= "-" then
++        args[#args + 1] = "-SkipName"
++        args[#args + 1] = skip_name
++    end
++
++    local function on_done(success, result, err)
++        if shell_duration_cache[key] ~= entry then return end
++        entry.pending = false
++        entry.handle = nil
++        if success and type(result) == "table" and tonumber(result.status) == 0 then
++            local found = parse_shell_durations(result.stdout, key)
++            msg.verbose("playlist-sort: shell durations for " .. dir ..
++                        ": " .. tostring(found) .. " files")
++        else
++            entry.failed = true
++            local reason = explorer_reason(result) or tostring(err or "failed")
++            msg.verbose("playlist-sort: media-durations.ps1 unavailable for " ..
++                        dir .. ": " .. (reason:gsub("[\r\n]+", " ")))
++        end
++        local waiters = entry.waiters or {}
++        entry.waiters = nil
++        for _, fn in ipairs(waiters) do
++            fn()
++        end
++        if not sort_in_flight and have_file
++           and not fingerprints_equal(playlist_fingerprint(), last_auto_fp) then
++            local _, concrete = effective_preference()
++            if concrete == "duration" then
++                schedule_auto_sort()
++            end
++        end
++    end
++
++    local handle = mp.command_native_async({
+         name = "subprocess",
+         playback_only = false,
+         capture_stdout = true,
+         capture_stderr = true,
+-        args = {
+-            "ffprobe.exe", "-v", "error",
+-            "-show_entries", "format=duration",
+-            "-of", "default=nw=1:nk=1",
+-            path,
+-        },
+-    })
+-    if type(result) ~= "table" or result.status ~= 0 then
+-        duration_cache[filename] = 0
+-        return 0
+-    end
+-    local duration = tonumber(tostring(result.stdout or ""):match(
+-        "^%s*([%d.eE+-]+)"))
+-    duration = duration and math.max(0, duration) or 0
+-    duration_cache[filename] = duration
+-    return duration
++        args = args,
++    }, on_done)
++    if entry.pending then
++        entry.handle = handle
++    end
++    msg.verbose("playlist-sort: querying Shell durations for " .. dir)
+ end
+ 
+ local function assign_stat_key(e, mode)
+@@ -939,9 +1120,9 @@ local function after_keys(gen, entries, mode, silent, requested_descending, fp)
+     else
+         table.sort(entries, function(a, b)
+             if a.key == b.key then
+-                -- Explorer resolves equal date keys by Name ascending (verified
+-                -- against the live folder); mpv's file_info mtime is whole
+-                -- seconds, so without this the playlist index leaked through.
++                -- Explorer resolves equal non-name keys by Name ascending
++                -- (verified against the live folder); mpv's file_info mtime is
++                -- whole seconds, so without this the playlist index leaked.
+                 local ncmp = compare_names(a.filename, b.filename)
+                 if ncmp ~= 0 then return ncmp < 0 end
+                 return a.idx < b.idx
+@@ -953,29 +1134,207 @@ local function after_keys(gen, entries, mode, silent, requested_descending, fp)
+     apply_order(gen, entries, mode, descending, silent, fp)
+ end
+ 
+-fill_keys = function(gen, entries, i, mode, silent, requested_descending, fp)
++local function probe_missing_durations_async(gen, entries, missing, mode,
++                                             silent, requested_descending, fp)
+     if gen ~= job_gen then return end
+-    if mode == "name" then
+-        for _, e in ipairs(entries) do
+-            e.key = basename(e.filename):lower()
++    if #missing == 0 then
++        after_keys(gen, entries, mode, silent, requested_descending, fp)
++        return
++    end
++    if not mp.command_native_async then
++        for _, idx in ipairs(missing) do
++            entries[idx].key = 0
+         end
+         after_keys(gen, entries, mode, silent, requested_descending, fp)
+         return
+     end
+-    if mode == "duration" then
+-        if i > #entries then
+-            after_keys(gen, entries, mode, silent, requested_descending, fp)
++
++    local next_pos = 1
++    local active = 0
++    local finished = false
++
++    local function pump()
++        if finished or gen ~= job_gen then return end
++        if not job_entry_unchanged() then
++            finished = true
++            cancel_job()
+             return
+         end
++        while active < DURATION_MAX_CONCURRENT and next_pos <= #missing do
++            local entry_idx = missing[next_pos]
++            next_pos = next_pos + 1
++            local e = entries[entry_idx]
++            local ck = path_cache_key(e.filename)
++            local cached = ck ~= "" and duration_cache[ck] or nil
++            if cached ~= nil then
++                e.key = cached
++            else
++                local path = normalize_path(e.filename)
++                if path == "" then
++                    e.key = 0
++                else
++                    active = active + 1
++                    local handle
++                    local done = false
++                    local function on_done(success, result)
++                        done = true
++                        if handle ~= nil then
++                            in_flight_async_cmds[handle] = nil
++                        end
++                        local dur = 0
++                        if success and type(result) == "table"
++                           and tonumber(result.status) == 0 then
++                            local parsed = tonumber(
++                                tostring(result.stdout or ""):match(
++                                    "^%s*([%d.eE+-]+)"))
++                            if parsed and parsed > 0 then
++                                dur = parsed
++                            end
++                        end
++                        if ck ~= "" then
++                            duration_cache[ck] = dur
++                        end
++                        active = active - 1
++                        if finished or gen ~= job_gen then return end
++                        if not job_entry_unchanged() then
++                            finished = true
++                            cancel_job()
++                            return
++                        end
++                        e.key = dur
++                        pump()
++                    end
++                    handle = mp.command_native_async({
++                        name = "subprocess",
++                        playback_only = false,
++                        capture_stdout = true,
++                        capture_stderr = true,
++                        args = {
++                            "ffprobe.exe", "-v", "error",
++                            "-show_entries", "format=duration",
++                            "-of", "default=nw=1:nk=1",
++                            path,
++                        },
++                    }, on_done)
++                    if handle ~= nil and not done then
++                        in_flight_async_cmds[handle] = true
++                    end
++                end
++            end
++        end
++        if active == 0 and next_pos > #missing and not finished and gen == job_gen then
++            finished = true
++            after_keys(gen, entries, mode, silent, requested_descending, fp)
++        end
++    end
++
++    pump()
++end
++
++local function fill_duration_keys(gen, entries, mode, silent,
++                                  requested_descending, fp)
++    if gen ~= job_gen then return end
++    local missing = {}
++    local dirs_list = {}
++    local dirs_seen = {}
++    local playing_path = mp.get_property("path")
++    local playing_dir_key = playing_path and explorer_cache_key(
++        dir_of_path(playing_path)) or nil
++    local playing_skip = nil
++    if playing_path and playing_duration(playing_path) ~= nil then
++        playing_skip = basename(playing_path)
++    end
++
++    for i, e in ipairs(entries) do
++        local fn = e.filename
++        if type(fn) ~= "string" or fn == "" or is_url(fn) then
++            e.key = 0
++        else
++            local ck = path_cache_key(fn)
++            local live = playing_duration(fn)
++            if live ~= nil then
++                if ck ~= "" then duration_cache[ck] = live end
++                e.key = live
++            elseif ck ~= "" and duration_cache[ck] ~= nil then
++                e.key = duration_cache[ck]
++            else
++                missing[#missing + 1] = i
++                local d = dir_of_path(fn)
++                local dk = d and explorer_cache_key(d) or nil
++                if dk and not dirs_seen[dk] then
++                    dirs_seen[dk] = true
++                    dirs_list[#dirs_list + 1] = { dir = d, key = dk }
++                end
++            end
++        end
++    end
++
++    if #missing == 0 then
++        after_keys(gen, entries, mode, silent, requested_descending, fp)
++        return
++    end
++
++    if not silent then
++        mp.osd_message("Playlist: sorting by length...")
++    end
++
++    abort_other_shell_duration_queries(dirs_seen)
++
++    local function after_shell_batch()
++        if gen ~= job_gen then return end
+         if not job_entry_unchanged() then
+             cancel_job()
+             return
+         end
+-        entries[i].key = duration_seconds(entries[i].filename)
+-        mp.add_timeout(DURATION_IDLE_SEC, function()
+-            fill_keys(gen, entries, i + 1, mode, silent,
+-                      requested_descending, fp)
+-        end)
++        local still_missing = {}
++        for _, idx in ipairs(missing) do
++            local e = entries[idx]
++            local ck = path_cache_key(e.filename)
++            local cached = ck ~= "" and duration_cache[ck] or nil
++            if cached ~= nil then
++                e.key = cached
++            else
++                still_missing[#still_missing + 1] = idx
++            end
++        end
++        if #still_missing == 0 then
++            after_keys(gen, entries, mode, silent, requested_descending, fp)
++            return
++        end
++        probe_missing_durations_async(gen, entries, still_missing, mode,
++                                      silent, requested_descending, fp)
++    end
++
++    if #dirs_list == 0 then
++        after_shell_batch()
++        return
++    end
++
++    local remaining = #dirs_list
++    local function on_dir_done()
++        remaining = remaining - 1
++        if remaining == 0 then
++            after_shell_batch()
++        end
++    end
++
++    for _, item in ipairs(dirs_list) do
++        local skip = (item.key == playing_dir_key) and playing_skip or nil
++        request_shell_durations(item.dir, skip, on_dir_done)
++    end
++end
++
++fill_keys = function(gen, entries, i, mode, silent, requested_descending, fp)
++    if gen ~= job_gen then return end
++    if mode == "name" then
++        for _, e in ipairs(entries) do
++            e.key = basename(e.filename):lower()
++        end
++        after_keys(gen, entries, mode, silent, requested_descending, fp)
++        return
++    end
++    if mode == "duration" then
++        fill_duration_keys(gen, entries, mode, silent, requested_descending, fp)
+         return
+     end
+     local n = 0
+@@ -997,14 +1356,41 @@ fill_keys = function(gen, entries, i, mode, silent, requested_descending, fp)
+     after_keys(gen, entries, mode, silent, requested_descending, fp)
+ end
+ 
+-local function begin_sort(mode, silent, requested_descending, fp, resolved_mode)
+-    job_gen = job_gen + 1
++local function apply_explorer_order_if_complete(entries, explorer_info)
++    if not (explorer_info and explorer_info.order_map
++            and explorer_info.order_dir_key) then
++        return false
++    end
++    local dir_key = explorer_info.order_dir_key
++    local order_map = explorer_info.order_map
++    for _, e in ipairs(entries) do
++        local ed = dir_of_path(e.filename)
++        local ek = ed and explorer_cache_key(ed) or nil
++        if ek ~= dir_key then return false end
++        local rank = order_map[basename(e.filename):lower()]
++        if not rank then return false end
++        e.explorer_rank = rank
++    end
++    table.sort(entries, function(a, b)
++        if a.explorer_rank ~= b.explorer_rank then
++            return a.explorer_rank < b.explorer_rank
++        end
++        return a.idx < b.idx
++    end)
++    return true
++end
++
++local function begin_sort(mode, silent, requested_descending, fp, resolved_mode,
++                          explorer_info)
++    cancel_job()
+     local gen = job_gen
+     local logical_mode = mode
+     if resolved_mode then
+         mode = resolved_mode
+     elseif mode == EXPLORER_MODE then
+-        mode, requested_descending = resolve_explorer_preference()
++        local _, info
++        mode, requested_descending, _, info = resolve_explorer_preference()
++        explorer_info = info
+     end
+     local sort_descending = requested_descending
+     if sort_descending == nil then
+@@ -1020,18 +1406,14 @@ local function begin_sort(mode, silent, requested_descending, fp, resolved_mode)
+         publish_sort_state(logical_mode, sort_descending)
+     end
+     if mode == "random" then
++        prefetch_gate_order_applied = true
+         mp.commandv("playlist-shuffle")
+         finish_sort("random", false, silent, fp)
+         return
+     end
+     local pl = mp.get_property_native("playlist") or {}
+     if #pl < 2 then
+-        sort_in_flight = false
+-        in_flight_fp = nil
+-        in_flight_expected_fp = nil
+-        in_flight_mode = nil
+-        in_flight_desc = nil
+-        in_flight_pl_id = nil
++        cancel_job()
+         return
+     end
+     local entries = {}
+@@ -1052,14 +1434,37 @@ local function begin_sort(mode, silent, requested_descending, fp, resolved_mode)
+         in_flight_pl_id = mp.get_property_number(
+             "playlist/" .. tostring(math.floor(cur_pos)) .. "/id")
+     end
++    if logical_mode == EXPLORER_MODE
++       and apply_explorer_order_if_complete(entries, explorer_info) then
++        apply_order(gen, entries, mode, sort_descending, silent, fp)
++        return
++    end
+     fill_keys(gen, entries, 1, mode, silent, sort_descending, fp)
+ end
+ 
+ local function request_manual_sort(mode)
++    if mode == "length" then mode = "duration" end
+     if not VALID_SORT_MODES[mode] then return end
+     pending_manual_mode = mode
+     if mode == EXPLORER_MODE then
++        cancel_job()
+         publish_sort_state(mode, nil)
++        local dir = explorer_focus_dir()
++        if dir then
++            request_explorer_sort(dir, true)
++        end
++        local fp = playlist_fingerprint()
++        if not fp then
++            mp.osd_message("Playlist: will sort when the folder list is ready")
++            return
++        end
++        if explorer_query_waits() then
++            schedule_auto_sort()
++            return
++        end
++        pending_manual_mode = nil
++        begin_sort(mode, false, nil, fp)
++        return
+     end
+     local fp = playlist_fingerprint()
+     if not fp then
+@@ -1089,6 +1494,10 @@ local function try_auto_sort()
+         return
+     end
+     if pending_manual_mode then
++        if pending_manual_mode == EXPLORER_MODE and explorer_query_waits() then
++            debounce_timer = mp.add_timeout(0.1, try_auto_sort)
++            return
++        end
+         local mode = pending_manual_mode
+         pending_manual_mode = nil
+         begin_sort(mode, false, nil, fp)
+@@ -1098,7 +1507,7 @@ local function try_auto_sort()
+         debounce_timer = mp.add_timeout(0.1, try_auto_sort)
+         return
+     end
+-    local logical_mode, mode, descending, explorer_failed =
++    local logical_mode, mode, descending, explorer_failed, explorer_info =
+         effective_preference()
+     if fingerprint_is_removed_only(last_auto_fp, fp)
+        and mode == last_applied_mode and descending == last_applied_desc then
+@@ -1118,15 +1527,17 @@ local function try_auto_sort()
+             return
+         end
+     end
+-    if explorer_failed and prefetch_gate_active and file_playing then
++    if explorer_failed and prefetch_gate_active and file_playing
++       and (mode == "mtime" or mode == "ctime" or mode == "size") then
+         -- The Explorer lookup is memoized as failed for this directory, so
+         -- this fallback pass is the order that will stick. Its synchronous
+-        -- key collection can block on the playing file's stat for the rest
+-        -- of the file on a slow mount, so release the gate before the pass
+-        -- starts; a genuine reorder later retargets through the core.
++        -- stat() key collection can block on the playing file on a slow mount,
++        -- so release the gate before the pass starts; a genuine reorder later
++        -- retargets through the core. Non-blocking modes (name, random, async
++        -- duration) keep the gate closed until their final order is applied.
+         restore_prefetch("memoized Explorer failure before fallback sorting")
+     end
+-    begin_sort(logical_mode, true, descending, fp, mode)
++    begin_sort(logical_mode, true, descending, fp, mode, explorer_info)
+ end
+ 
+ schedule_auto_sort = function()
+@@ -1203,6 +1614,15 @@ mp.register_event("playback-restart", function()
+ end)
+ 
+ mp.register_event("shutdown", function()
++    cancel_job()
++    for _, entry in pairs(explorer_cache) do
++        if entry.pending then
++            abort_async(entry.handle)
++            entry.handle = nil
++            entry.pending = false
++        end
++    end
++    abort_other_shell_duration_queries(nil)
+     restore_prefetch("shutdown")
+ end)
+ 
+diff --git a/scripts/quick-menu.lua b/scripts/quick-menu.lua
+index 68daba9..b388ea0 100644
+--- a/scripts/quick-menu.lua
++++ b/scripts/quick-menu.lua
+@@ -261,7 +261,7 @@ local PLAYLIST_MENU = {
+       checked = function() return playlist_sort_checked("size") end,
+       keep_open = true,
+       action = function() request_playlist_sort("size") end },
+-    { label = function() return playlist_sort_label("duration", "By Duration") end,
++    { label = function() return playlist_sort_label("duration", "By Length") end,
+       checked = function() return playlist_sort_checked("duration") end,
+       keep_open = true,
+       action = function() request_playlist_sort("duration") end },
+diff --git a/tests/playlist-sort-regression.lua b/tests/playlist-sort-regression.lua
+index 755532f..f12f56e 100644
+--- a/tests/playlist-sort-regression.lua
++++ b/tests/playlist-sort-regression.lua
+@@ -3,6 +3,9 @@
+ 
+ local SORT_SCRIPT = os.getenv("MPV_PLAYLIST_SORT_SCRIPT") or
+     "C:/Users/andre/AppData/Roaming/mpv/scripts/playlist-sort.lua"
++local QUICK_MENU_SCRIPT = os.getenv("MPV_QUICK_MENU_SCRIPT") or
++    "C:/Users/andre/AppData/Roaming/mpv/scripts/quick-menu.lua"
++
+ local state = {
+     playlist = {},
+     current = 0,
+@@ -11,10 +14,24 @@ local state = {
+     events = {},
+     observers = {},
+     messages = {},
++    hooks = {},
+     timers = {},
++    async_jobs = {},
++    next_async_id = 0,
++    aborted_async = {},
++    async_handler = nil,
++    sync_subprocesses = 0,
++    reorder_calls = {},
+     reorder_error = false,
+     move_calls = 0,
++    shuffle_calls = 0,
+     playlist_reads = 0,
++    osd_messages = {},
++    prefetch_writes = {},
++    autocreate = "no",
++    prefetch_playlist = false,
++    prefetch_realtime = false,
++    prefetch_on_cache = false,
+ }
+ 
+ local failures = 0
+@@ -23,6 +40,10 @@ local function fail(text)
+     print("FAIL: " .. text)
+ end
+ 
++local function check(cond, text)
++    if not cond then fail(text) end
++end
++
+ local function copy_playlist()
+     local result = {}
+     for i, entry in ipairs(state.playlist) do
+@@ -110,16 +131,34 @@ local function run_all()
+     end
+ end
+ 
++local function complete_async(id, success, result, err)
++    local job = state.async_jobs[id]
++    if not job or job.done or job.aborted then return false end
++    job.done = true
++    if job.cb then job.cb(success, result, err) end
++    return true
++end
++
+ local mp = {}
+ function mp.get_time() return state.now end
+ function mp.get_property(name)
+     if name == "path" then return path_for_current() end
+-    if name == "options/autocreate-playlist" then return "no" end
++    if name == "options/autocreate-playlist" then return state.autocreate end
++    local idx = name:match("^playlist/(%d+)/filename$")
++    if idx then
++        local e = state.playlist[tonumber(idx) + 1]
++        return e and e.filename or nil
++    end
+     return state.props[name]
+ end
+ function mp.get_property_number(name, default)
+     if name == "playlist-count" then return #state.playlist end
+     if name == "playlist-pos" then return state.current end
++    local idx = name:match("^playlist/(%d+)/id$")
++    if idx then
++        local e = state.playlist[tonumber(idx) + 1]
++        return e and e.id or nil
++    end
+     return tonumber(state.props[name]) or default
+ end
+ function mp.get_property_bool(name) return state.props[name] == true end
+@@ -128,12 +167,33 @@ function mp.get_property_native(name)
+         state.playlist_reads = state.playlist_reads + 1
+         return copy_playlist()
+     end
+-    if name == "options/prefetch-playlist" then return false end
+-    if name == "options/prefetch-playlist-realtime" then return false end
+-    if name == "options/prefetch-playlist-on-cache" then return false end
++    if name == "options/prefetch-playlist" then return state.prefetch_playlist end
++    if name == "options/prefetch-playlist-realtime" then return state.prefetch_realtime end
++    if name == "options/prefetch-playlist-on-cache" then return state.prefetch_on_cache end
+     return state.props[name]
+ end
+ function mp.set_property_native(name, value)
++    if name == "options/prefetch-playlist" then
++        state.prefetch_playlist = value
++        state.prefetch_writes[#state.prefetch_writes + 1] = {
++            prop = name, value = value, at = state.now,
++        }
++        return true, nil
++    end
++    if name == "options/prefetch-playlist-realtime" then
++        state.prefetch_realtime = value
++        state.prefetch_writes[#state.prefetch_writes + 1] = {
++            prop = name, value = value, at = state.now,
++        }
++        return true, nil
++    end
++    if name == "options/prefetch-playlist-on-cache" then
++        state.prefetch_on_cache = value
++        state.prefetch_writes[#state.prefetch_writes + 1] = {
++            prop = name, value = value, at = state.now,
++        }
++        return true, nil
++    end
+     state.props[name] = value
+     return true, nil
+ end
+@@ -156,13 +216,16 @@ end
+ function mp.observe_property(name, _, callback) state.observers[name] = callback end
+ function mp.register_event(name, callback) state.events[name] = callback end
+ function mp.register_script_message(name, callback) state.messages[name] = callback end
+-function mp.add_hook() end
+-function mp.osd_message() end
++function mp.add_hook(name, _, callback) state.hooks[name] = callback end
++function mp.osd_message(text)
++    state.osd_messages[#state.osd_messages + 1] = tostring(text)
++end
+ function mp.command(command)
+     if command == "stop" then state.props.path = "" end
+ end
+ function mp.commandv(command, a, b)
+     if command == "playlist-shuffle" then
++        state.shuffle_calls = state.shuffle_calls + 1
+         local old = state.playlist
+         local result = {}
+         for i = #old, 1, -1 do result[#result + 1] = old[i] end
+@@ -182,17 +245,47 @@ function mp.commandv(command, a, b)
+ end
+ function mp.command_native(command)
+     if command[1] == "expand-path" then return command[2] end
+-    if command.name == "playlist-reorder" then
++    local cmd_name = command._name or command.name
++    if cmd_name == "playlist-reorder" then
+         if state.reorder_error then return nil, "unsupported in mock" end
++        state.reorder_calls[#state.reorder_calls + 1] = {
++            order = command.order,
++            prefetch = state.prefetch_playlist,
++        }
+         reorder(command.order)
+         queued_notify("playlist")
+         return nil, nil
+     end
+-    if command.name == "subprocess" then
++    if cmd_name == "subprocess" then
++        state.sync_subprocesses = state.sync_subprocesses + 1
+         return { status = 0, stdout = "0\n", stderr = "" }
+     end
+     return nil, "unsupported mock command"
+ end
++function mp.command_native_async(command, cb)
++    state.next_async_id = state.next_async_id + 1
++    local id = state.next_async_id
++    local job = {
++        id = id,
++        command = command,
++        args = command.args or {},
++        cb = cb,
++        done = false,
++        aborted = false,
++    }
++    state.async_jobs[id] = job
++    if state.async_handler then
++        state.async_handler(job)
++    end
++    return id
++end
++function mp.abort_async_command(id)
++    local job = state.async_jobs[id]
++    if job and not job.done then
++        job.aborted = true
++        state.aborted_async[#state.aborted_async + 1] = id
++    end
++end
+ 
+ package.preload["mp"] = function() return mp end
+ package.loaded["mp.msg"] = nil
+@@ -215,14 +308,36 @@ local function emit(name)
+     if callback then callback() end
+ end
+ 
+-local function set_playlist(entries, mode)
+-    state.playlist = entries
+-    state.current = 0
+-    state.now = state.now + 1
++local function run_hook(name)
++    local callback = state.hooks[name]
++    if callback then callback() end
++end
++
++local function reset_counters()
+     state.timers = {}
++    state.async_jobs = {}
++    state.aborted_async = {}
++    state.async_handler = nil
++    state.sync_subprocesses = 0
++    state.reorder_calls = {}
+     state.reorder_error = false
+     state.move_calls = 0
++    state.shuffle_calls = 0
+     state.playlist_reads = 0
++    state.osd_messages = {}
++    state.prefetch_writes = {}
++end
++
++local function set_playlist(entries, mode)
++    state.playlist = entries
++    state.current = 0
++    state.now = state.now + 1
++    reset_counters()
++    state.autocreate = "no"
++    state.prefetch_playlist = false
++    state.prefetch_realtime = false
++    state.prefetch_on_cache = false
++    state.props["duration"] = nil
+     state.props["user-data/playlist/sort-mode"] = mode
+     state.props["user-data/playlist/sort-descending"] = false
+     state.props["user-data/playlist/sort-restored"] = true
+@@ -246,6 +361,12 @@ local function ids()
+     return result
+ end
+ 
++local function filenames()
++    local result = {}
++    for _, entry in ipairs(state.playlist) do result[#result + 1] = entry.filename end
++    return result
++end
++
+ local function same(a, b)
+     if #a ~= #b then return false end
+     for i = 1, #a do if a[i] ~= b[i] then return false end end
+@@ -262,6 +383,24 @@ local function remove_id(id)
+     notify("playlist")
+ end
+ 
++local function has_osd(expected)
++    for _, text in ipairs(state.osd_messages) do
++        if text == expected then return true end
++    end
++    return false
++end
++
++local function find_arg_value(args, flag)
++    for i = 1, #args - 1 do
++        if args[i] == flag then return args[i + 1] end
++    end
++    return nil
++end
++
++-- ============================================================
++-- Existing baseline regression cases
++-- ============================================================
++
+ -- Removal after random sorting must preserve the surviving entry order.
+ set_playlist(entries({ "A", "B", "C", "D" }, "R"), "random")
+ run_all()
+@@ -269,59 +408,60 @@ local before = ids()
+ state.current = 1
+ emit("file-loaded")
+ run_all()
+-if not same(before, ids()) then fail("playback navigation changed random order") end
++check(same(before, ids()), "playback navigation changed random order")
+ remove_id(state.playlist[state.current + 1].id)
+ run_all()
+ local after_remove = ids()
+ local expected_remove = { before[1], before[3], before[4] }
+-if not same(after_remove, expected_remove) then fail("removal reshuffled random order") end
++check(same(after_remove, expected_remove), "removal reshuffled random order")
+ 
+ -- Replacing an entry with a new stable ID and keeping the count must sort.
+ state.playlist[2] = { filename = "Z", id = "replacement" }
+ notify("playlist")
+ run_all()
+-if not same(ids(), { "R1", "replacement", "R4" }) then
+-    fail("same-count replacement did not trigger a fresh sort")
+-end
++check(same(ids(), { "R1", "replacement", "R4" }),
++      "same-count replacement did not trigger a fresh sort")
+ 
+ -- Native playlist notifications are coalesced without reading the full list;
+ -- one deferred sort check performs the bounded snapshot work.
+ state.playlist_reads = 0
+ for _ = 1, 20 do notify("playlist") end
+-if state.playlist_reads ~= 0 then fail("playlist burst read native list immediately") end
+-if not timer_step() or state.playlist_reads == 0 or state.playlist_reads > 4 then
+-    fail("playlist burst did not perform one deferred bounded check")
+-end
++check(state.playlist_reads == 0, "playlist burst read native list immediately")
++check(timer_step() and state.playlist_reads > 0 and state.playlist_reads <= 4,
++      "playlist burst did not perform one deferred bounded check")
+ run_all()
+ 
+ -- Delete during a multi-slice stat pass; stale metadata must be discarded.
+ local many = {}
+ for i = 1, 25 do many[i] = { filename = "file" .. i, id = "M" .. i } end
+ set_playlist(many, "mtime")
+-if not timer_step() then fail("metadata debounce timer was not scheduled") end
++check(timer_step(), "metadata debounce timer was not scheduled")
+ remove_id("M10")
+ run_all()
+ local seen = {}
+ for _, entry in ipairs(state.playlist) do seen[entry.id] = (seen[entry.id] or 0) + 1 end
+-if seen.M10 or #state.playlist ~= 24 then fail("stale stat sort corrupted deletion") end
+-for id, count in pairs(seen) do if count ~= 1 then fail("duplicate entry after stale sort: " .. id) end end
++check(not seen.M10 and #state.playlist == 24, "stale stat sort corrupted deletion")
++for id, count in pairs(seen) do
++    check(count == 1, "duplicate entry after stale sort: " .. id)
++end
+ for i, entry in ipairs(state.playlist) do
+     local expected = i < 10 and "file" .. i or "file" .. (i + 1)
+-    if entry.filename ~= expected then fail("stale stat sort produced wrong order") break end
++    if entry.filename ~= expected then
++        fail("stale stat sort produced wrong order")
++        break
++    end
+ end
+ 
+--- Force the >8 move fallback, then delete between batches. Self notifications
+--- must not cancel its own progress, while the external deletion must cancel it.
++-- Force the >8 move fallback, then delete between batches.
+ local fallback_names = {}
+ for i = 1, 20 do fallback_names[i] = string.format("%02d", 21 - i) end
+ set_playlist(entries(fallback_names, "F"), "name")
+ state.reorder_error = true
+-if not timer_step() then fail("fallback debounce timer was not scheduled") end
++check(timer_step(), "fallback debounce timer was not scheduled")
+ remove_id("F10")
+ run_all()
+-if #state.playlist ~= 19 or state.move_calls <= 8 then
+-    fail("fallback move batching did not survive deletion")
+-end
++check(#state.playlist == 19 and state.move_calls > 8,
++      "fallback move batching did not survive deletion")
+ for i = 2, #state.playlist do
+     if tonumber(state.playlist[i - 1].filename) >
+        tonumber(state.playlist[i].filename) then
+@@ -333,7 +473,7 @@ end
+ -- nil,nil is the successful playlist-reorder result and must not invoke moves.
+ set_playlist(entries({ "10", "2", "1" }, "N"), "name")
+ run_all()
+-if state.move_calls ~= 0 then fail("nil,nil reorder success fell into move fallback") end
++check(state.move_calls == 0, "nil,nil reorder success fell into move fallback")
+ 
+ -- Manual name direction is captured before publishing state; second request
+ -- toggles direction. Punctuation and numeric runs follow the documented order.
+@@ -341,13 +481,422 @@ set_playlist(entries({ "Delta", "[MV]", "10", "Alpha", "2", "Bravo", "0" }, "T")
+ run_all()
+ state.messages.sort("name")
+ run_all()
+-if not same(ids(), { "T2", "T7", "T5", "T3", "T4", "T6", "T1" }) then
+-    fail("manual ascending natural name sort failed")
+-end
++check(same(ids(), { "T2", "T7", "T5", "T3", "T4", "T6", "T1" }),
++      "manual ascending natural name sort failed")
+ state.messages.sort("name")
+ run_all()
+-if not same(ids(), { "T1", "T6", "T4", "T3", "T5", "T7", "T2" }) then
+-    fail("manual descending natural name sort failed")
++check(same(ids(), { "T1", "T6", "T4", "T3", "T5", "T7", "T2" }),
++      "manual descending natural name sort failed")
++
++-- ============================================================
++-- New tests: Explorer live view order (Length) + prefetch gate
++-- ============================================================
++
++state.now = state.now + 10
++reset_counters()
++state.autocreate = "filter"
++state.prefetch_playlist = true
++state.prefetch_realtime = true
++state.prefetch_on_cache = true
++state.props["user-data/playlist/sort-mode"] = "explorer"
++state.props["user-data/playlist/fallback-mode"] = "mtime"
++state.props["user-data/playlist/fallback-descending"] = false
++state.props["user-data/playlist/sort-restored"] = true
++notify("user-data/playlist/sort-mode")
++state.playlist = { { filename = "X:\\Videos\\a.mkv", id = 101 } }
++state.current = 0
++
++local explorer_job_id = nil
++local duration_helper_calls = 0
++local ffprobe_calls = 0
++state.async_handler = function(job)
++    local script = find_arg_value(job.args, "-File") or ""
++    if script:find("explorer%-sort%.ps1") then
++        explorer_job_id = job.id
++    elseif script:find("media%-durations%.ps1") then
++        duration_helper_calls = duration_helper_calls + 1
++    elseif job.args[1] == "ffprobe.exe" then
++        ffprobe_calls = ffprobe_calls + 1
++    end
++end
++
++run_hook("on_before_start_file")
++check(state.prefetch_playlist == false,
++      "on_before_start_file did not gate prefetch-playlist")
++check(explorer_job_id ~= nil,
++      "on_before_start_file did not launch async explorer-sort.ps1")
++
++emit("start-file")
++emit("file-loaded")
++-- Autocreate splices siblings in natural filename order while Explorer query is still pending.
++state.playlist = {
++    { filename = "X:\\Videos\\a.mkv", id = 101 },
++    { filename = "X:\\Videos\\b.mkv", id = 102 },
++    { filename = "X:\\Videos\\c.mkv", id = 103 },
++}
++notify("playlist-count")
++-- Complete Explorer lookup with descending Length live view order: c, a, b.
++complete_async(explorer_job_id, true, {
++    status = 0,
++    stdout = "prop:-System.Media.Duration;\nc.mkv\na.mkv\nb.mkv\n",
++    stderr = "",
++})
++run_all()
++
++check(same(filenames(), {
++    "X:\\Videos\\c.mkv",
++    "X:\\Videos\\a.mkv",
++    "X:\\Videos\\b.mkv",
++}), "Explorer descending live view order was not preserved verbatim")
++check(duration_helper_calls == 0 and ffprobe_calls == 0 and state.sync_subprocesses == 0,
++      "Explorer complete live view order should not spawn Shell duration or ffprobe")
++check(state.prefetch_playlist == true and state.prefetch_realtime == true
++      and state.prefetch_on_cache == true,
++      "prefetch options were not restored after Explorer Length sort")
++check(#state.reorder_calls == 2
++      and state.reorder_calls[1].order == "2,0,1"
++      and state.reorder_calls[1].prefetch == false
++      and state.reorder_calls[2].order == "0,1,2"
++      and state.reorder_calls[2].prefetch == true,
++      "Explorer Length sort did not reorder while gated then retarget prefetch")
++
++-- ============================================================
++-- New tests: Manual "Explorer Order" click refreshes live state
++-- without premature fallback shuffle
++-- ============================================================
++
++reset_counters()
++state.props["user-data/playlist/fallback-mode"] = "random"
++state.props["user-data/playlist/fallback-descending"] = false
++local refresh_job_id = nil
++state.async_handler = function(job)
++    local script = find_arg_value(job.args, "-File") or ""
++    if script:find("explorer%-sort%.ps1") then
++        refresh_job_id = job.id
++    end
++end
++
++state.messages.sort("explorer")
++check(refresh_job_id ~= nil,
++      "manual Explorer Order click did not refresh cached directory")
++check(state.shuffle_calls == 0,
++      "manual Explorer Order click prematurely triggered fallback shuffle")
++-- Advance a short time (< 1.5 s) while lookup is still pending.
++timer_step()
++check(state.shuffle_calls == 0,
++      "manual Explorer Order fell back before EXPLORER_WAIT_SEC")
++
++complete_async(refresh_job_id, true, {
++    status = 0,
++    stdout = "prop:System.Media.Duration;\nb.mkv\nc.mkv\na.mkv\n",
++    stderr = "",
++})
++run_all()
++check(same(filenames(), {
++    "X:\\Videos\\b.mkv",
++    "X:\\Videos\\c.mkv",
++    "X:\\Videos\\a.mkv",
++}), "manual Explorer Order refresh did not apply updated view order")
++check(has_osd("Playlist: Explorer folder order (by length, shortest first)"),
++      "Explorer Order Length OSD did not say 'by length'")
++
++-- ============================================================
++-- New tests: Async "By Length" via media-durations.ps1 + async
++-- ffprobe.exe fallback + prefetch gate + "length" alias
++-- ============================================================
++
++state.now = state.now + 10
++reset_counters()
++state.autocreate = "filter"
++state.prefetch_playlist = true
++state.prefetch_realtime = true
++state.prefetch_on_cache = true
++state.props["duration"] = 60
++state.props["user-data/playlist/sort-mode"] = "duration"
++state.props["user-data/playlist/sort-descending"] = false
++state.props["user-data/playlist/sort-restored"] = true
++notify("user-data/playlist/sort-mode")
++notify("user-data/playlist/sort-descending")
++state.playlist = { { filename = "D:\\Clips\\a.mkv", id = 201 } }
++state.current = 0
++
++local shell_job_id = nil
++local shell_skip_name = nil
++local ffprobe_jobs = {}
++state.async_handler = function(job)
++    local script = find_arg_value(job.args, "-File") or ""
++    if script:find("media%-durations%.ps1") then
++        shell_job_id = job.id
++        shell_skip_name = find_arg_value(job.args, "-SkipName")
++    elseif job.args[1] == "ffprobe.exe" then
++        ffprobe_jobs[#ffprobe_jobs + 1] = job
++    end
++end
++
++run_hook("on_before_start_file")
++check(state.prefetch_playlist == false, "duration start did not gate prefetch")
++emit("start-file")
++emit("file-loaded")
++state.playlist = {
++    { filename = "D:\\Clips\\a.mkv", id = 201 },
++    { filename = "D:\\Clips\\b.mkv", id = 202 },
++    { filename = "D:\\Clips\\c.mkv", id = 203 },
++    { filename = "D:\\Clips\\d.flv", id = 204 },
++}
++notify("playlist-count")
++run_all()
++
++check(shell_job_id ~= nil, "duration sort did not invoke async media-durations.ps1")
++check(shell_skip_name == "a.mkv",
++      "media-durations.ps1 did not skip actively playing file a.mkv")
++check(state.sync_subprocesses == 0,
++      "duration sort must never invoke synchronous subprocesses")
++check(state.prefetch_playlist == false,
++      "prefetch gate released before duration probe completed")
++
++-- Shell returns b.mkv (120.5s) and c.mkv (30.25s), omitting d.flv.
++complete_async(shell_job_id, true, {
++    status = 0,
++    stdout = "120.5\tb.mkv\n30.25\tc.mkv\n",
++    stderr = "",
++})
++check(#ffprobe_jobs == 1 and ffprobe_jobs[1].args[#ffprobe_jobs[1].args] == "D:\\Clips\\d.flv",
++      "async ffprobe fallback should probe only missing d.flv")
++check(state.prefetch_playlist == false,
++      "prefetch gate released while async ffprobe fallback still pending")
++
++complete_async(ffprobe_jobs[1].id, true, {
++    status = 0,
++    stdout = "90.0\n",
++    stderr = "",
++})
++run_all()
++
++check(same(filenames(), {
++    "D:\\Clips\\c.mkv", -- 30.25s
++    "D:\\Clips\\a.mkv", -- 60s (playing)
++    "D:\\Clips\\d.flv", -- 90s (async ffprobe)
++    "D:\\Clips\\b.mkv", -- 120.5s (Shell)
++}), "async Length sort produced wrong shortest-first order")
++check(state.prefetch_playlist == true and state.prefetch_realtime == true
++      and state.prefetch_on_cache == true,
++      "prefetch was not restored after async Length sort")
++check(#state.reorder_calls == 2
++      and state.reorder_calls[1].prefetch == false
++      and state.reorder_calls[2].order == "0,1,2,3"
++      and state.reorder_calls[2].prefetch == true,
++      "async Length sort did not reorder while gated then retarget prefetch")
++
++-- Second sort via "length" alias toggles to longest-first from cache with 0 subprocesses!
++reset_counters()
++local extra_async = 0
++state.async_handler = function() extra_async = extra_async + 1 end
++state.messages.sort("length")
++run_all()
++check(extra_async == 0 and state.sync_subprocesses == 0,
++      "cached Length direction toggle spawned unnecessary subprocesses")
++check(same(filenames(), {
++    "D:\\Clips\\b.mkv",
++    "D:\\Clips\\d.flv",
++    "D:\\Clips\\a.mkv",
++    "D:\\Clips\\c.mkv",
++}), "Length alias toggle did not reverse to longest-first")
++check(has_osd("Playlist: sorted by length (longest first)"),
++      "Length sort OSD did not say 'sorted by length (longest first)'")
++
++-- ============================================================
++-- New tests: Switching files mid-probe aborts ffprobe, keeps
++-- directory Shell query warm, and never kicks prefetch at end-file
++-- ============================================================
++
++state.now = state.now + 10
++reset_counters()
++state.autocreate = "filter"
++state.prefetch_playlist = true
++state.prefetch_realtime = true
++state.prefetch_on_cache = true
++state.props["duration"] = 50
++state.props["user-data/playlist/sort-mode"] = "duration"
++state.props["user-data/playlist/sort-descending"] = false
++state.props["user-data/playlist/sort-restored"] = true
++notify("user-data/playlist/sort-mode")
++notify("user-data/playlist/sort-descending")
++state.playlist = { { filename = "E:\\Slow\\1.mkv", id = 301 } }
++state.current = 0
++
++local slow_shell_id = nil
++local slow_ffprobe_ids = {}
++state.async_handler = function(job)
++    local script = find_arg_value(job.args, "-File") or ""
++    if script:find("media%-durations%.ps1") then
++        slow_shell_id = job.id
++    elseif job.args[1] == "ffprobe.exe" then
++        slow_ffprobe_ids[#slow_ffprobe_ids + 1] = job.id
++    end
++end
++
++run_hook("on_before_start_file")
++emit("start-file")
++emit("file-loaded")
++state.playlist = {
++    { filename = "E:\\Slow\\1.mkv", id = 301 },
++    { filename = "E:\\Slow\\2.mkv", id = 302 },
++    { filename = "E:\\Slow\\3.flv", id = 303 },
++}
++notify("playlist-count")
++run_all()
++check(slow_shell_id ~= nil, "slow folder did not launch media-durations.ps1")
++
++-- Shell finishes with 2.mkv=10s, leaving 3.flv for async ffprobe.
++complete_async(slow_shell_id, true, {
++    status = 0,
++    stdout = "10\t2.mkv\n",
++    stderr = "",
++})
++check(#slow_ffprobe_ids == 1, "expected 1 async ffprobe for 3.flv")
++
++-- User presses playlist-next before ffprobe finishes!
++emit("end-file")
++check(state.prefetch_playlist == true,
++      "end-file did not restore prefetch-playlist")
++check(#state.reorder_calls == 0,
++      "end-file must not issue identity playlist-reorder when no reorder occurred")
++state.current = 1
++emit("start-file")
++check(#state.aborted_async == 1 and state.aborted_async[1] == slow_ffprobe_ids[1],
++      "start-file did not abort in-flight async ffprobe handle")
++
++-- Video 2 loads (its real duration is 10s); 2.mkv and 1.mkv are already cached, only 3.flv probes.
++state.props["duration"] = 10
++emit("file-loaded")
++run_all()
++check(#slow_ffprobe_ids == 2, "video 2 did not resume probing remaining 3.flv")
++complete_async(slow_ffprobe_ids[2], true, {
++    status = 0,
++    stdout = "5\n",
++    stderr = "",
++})
++run_all()
++check(same(filenames(), {
++    "E:\\Slow\\3.flv", -- 5s
++    "E:\\Slow\\2.mkv", -- 10s
++    "E:\\Slow\\1.mkv", -- 50s
++}), "resumed Length sort after mid-probe switch produced wrong order")
++
++-- Switching to video 2 while media-durations.ps1 is still pending for the same
++-- folder must reuse that in-flight query (no duplicate spawn) and sort once it lands.
++state.now = state.now + 10
++reset_counters()
++state.autocreate = "filter"
++state.prefetch_playlist = true
++state.prefetch_realtime = true
++state.prefetch_on_cache = true
++state.props["duration"] = 40
++state.props["user-data/playlist/sort-mode"] = "duration"
++state.props["user-data/playlist/sort-descending"] = false
++state.props["user-data/playlist/sort-restored"] = true
++notify("user-data/playlist/sort-mode")
++notify("user-data/playlist/sort-descending")
++state.playlist = { { filename = "G:\\Pending\\1.mkv", id = 351 } }
++state.current = 0
++
++local pending_shell_ids = {}
++state.async_handler = function(job)
++    local script = find_arg_value(job.args, "-File") or ""
++    if script:find("media%-durations%.ps1") then
++        pending_shell_ids[#pending_shell_ids + 1] = job.id
++    end
++end
++
++run_hook("on_before_start_file")
++emit("start-file")
++emit("file-loaded")
++state.playlist = {
++    { filename = "G:\\Pending\\1.mkv", id = 351 },
++    { filename = "G:\\Pending\\2.mkv", id = 352 },
++    { filename = "G:\\Pending\\3.mkv", id = 353 },
++}
++notify("playlist-count")
++run_all()
++check(#pending_shell_ids == 1, "expected 1 pending media-durations.ps1 query")
++
++-- Advance to video 2 before media-durations.ps1 finishes.
++emit("end-file")
++state.current = 1
++state.props["duration"] = 25
++emit("start-file")
++check(#state.aborted_async == 0,
++      "same-folder switch must not abort in-flight directory Shell duration query")
++emit("file-loaded")
++run_all()
++check(#pending_shell_ids == 1,
++      "video 2 in same folder spawned a duplicate media-durations.ps1 process")
++
++-- Now media-durations.ps1 completes: 2.mkv=25s, 3.mkv=12s (1.mkv=40s already cached).
++complete_async(pending_shell_ids[1], true, {
++    status = 0,
++    stdout = "25\t2.mkv\n12\t3.mkv\n",
++    stderr = "",
++})
++run_all()
++check(same(filenames(), {
++    "G:\\Pending\\3.mkv", -- 12s
++    "G:\\Pending\\2.mkv", -- 25s
++    "G:\\Pending\\1.mkv", -- 40s
++}), "late media-durations.ps1 completion did not sort playlist on video 2")
++
++-- ============================================================
++-- New tests: Random mode sets prefetch_gate_order_applied and
++-- retargets prefetch after gate release
++-- ============================================================
++
++state.now = state.now + 10
++reset_counters()
++state.autocreate = "filter"
++state.prefetch_playlist = true
++state.prefetch_realtime = true
++state.prefetch_on_cache = true
++state.props["user-data/playlist/sort-mode"] = "random"
++state.props["user-data/playlist/sort-descending"] = false
++state.props["user-data/playlist/sort-restored"] = true
++notify("user-data/playlist/sort-mode")
++state.playlist = { { filename = "F:\\Mix\\1.mkv", id = 401 } }
++state.current = 0
++
++run_hook("on_before_start_file")
++check(state.prefetch_playlist == false, "random start did not gate prefetch")
++emit("start-file")
++emit("file-loaded")
++state.playlist = {
++    { filename = "F:\\Mix\\1.mkv", id = 401 },
++    { filename = "F:\\Mix\\2.mkv", id = 402 },
++    { filename = "F:\\Mix\\3.mkv", id = 403 },
++}
++notify("playlist-count")
++run_all()
++check(state.shuffle_calls == 1, "random mode did not shuffle playlist")
++check(state.prefetch_playlist == true and state.prefetch_realtime == true
++      and state.prefetch_on_cache == true,
++      "random mode did not restore prefetch options")
++check(#state.reorder_calls == 1
++      and state.reorder_calls[1].order == "0,1,2"
++      and state.reorder_calls[1].prefetch == true,
++      "random mode did not kick prefetch retarget after restoring gate")
++
++-- ============================================================
++-- Quick Menu label check: "By Length" present, "By Duration" gone
++-- ============================================================
++
++local qm = io.open(QUICK_MENU_SCRIPT, "rb")
++if not qm then
++    fail("cannot open quick-menu.lua")
++else
++    local src = qm:read("*a")
++    qm:close()
++    check(src:find('"By Length"', 1, true) ~= nil,
++          'quick-menu.lua does not label duration sort as "By Length"')
++    check(src:find('"By Duration"', 1, true) == nil,
++          'quick-menu.lua still contains old "By Duration" label')
+ end
+ 
+ if failures == 0 then
