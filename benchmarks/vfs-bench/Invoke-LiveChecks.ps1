@@ -43,7 +43,9 @@ param(
     [ValidateRange(1, 10)][int]$MountRuns = 2,
     [ValidateRange(1, 60)][int]$HoldSeconds = 3,
     # Error log lines matching this are known and reported, not counted.
-    [string]$KnownErrorPattern = 'scripts[\\/]__pycache__'
+    [string]$KnownErrorPattern = 'scripts[\\/]__pycache__',
+    # Keep live-check windows minimized so tests do not steal focus or cover the desktop.
+    [bool]$WindowMinimized = $true
 )
 $ErrorActionPreference = 'Stop'
 
@@ -167,8 +169,9 @@ if ('rtx' -in $Stages) {
                '--prefetch-playlist-start-bytes=0', '--cache=yes', "--gpu-shader-cache-dir=$cache",
                '--msg-level=all=v', "--log-file=$log",
                ('--script=' + (Join-Path $PSScriptRoot 'bench-probe.lua')),
-               "--script-opts=benchprobe-out=$result,benchprobe-frames=35,benchprobe-timeout=25",
-               $Sample, $Sample)
+               "--script-opts=benchprobe-out=$result,benchprobe-frames=35,benchprobe-timeout=25")
+        if ($WindowMinimized) { $a += '--window-minimized=yes' }
+        $a += @($Sample, $Sample)
         $r = Invoke-Mpv $Exe $a @{ MPV_RENDER_WARMUP_TRACE = '1' } 60
         Set-Content -LiteralPath (Join-Path $dir 'stdout.txt') -Value $r.stdout
         Set-Content -LiteralPath (Join-Path $dir 'stderr.txt') -Value $r.stderr
@@ -215,8 +218,9 @@ if ('mount' -in $Stages) {
             $name = "run $($step.i)"
             Remove-Item Env:PWD -ErrorAction SilentlyContinue
             $traceError = $null
+            $traceExtra = if ($WindowMinimized) { @('--window-minimized=yes') } else { @() }
             try {
-                & $trace -Folder $MountFolder -OutDir $runDir -HoldSeconds $HoldSeconds -TraceShutdown -Exe $step.exe *>&1 |
+                & $trace -Folder $MountFolder -OutDir $runDir -HoldSeconds $HoldSeconds -TraceShutdown -Exe $step.exe -ExtraArgs $traceExtra *>&1 |
                     Set-Content -LiteralPath "$runDir.trace.txt"
             } catch { $traceError = $_.Exception.Message }
             Add-Check $stage "$name protocol" (-not $traceError) $(if ($traceError) { $traceError } else { '7 starts, 6/6 commands, normal exit' }) $gated

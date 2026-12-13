@@ -216,8 +216,9 @@ timings are reported but never gate; mount timing is uncontrolled smoke data.
 Evidence and `summary.md`/`summary.json` go to a new
 `measurements\live-checks-<time>` directory; the script exits 1 when a gated
 check fails. Call it with `&` (or `-Command`), not `pwsh -File`, so
-`-Stages harness,rtx` binds as an array. It needs no elevation, writes nothing
-in Roaming, and clears no cache.
+`-Stages harness,rtx` binds as an array. It passes `--window-minimized=yes` to
+the `rtx` and `mount` stages by default (`-WindowMinimized:$false` disables it),
+needs no elevation, writes nothing in Roaming, and clears no cache.
 
 When upstream touches playlist, autocreate, prefetch, stream/demux/cache, or
 Windows filesystem behavior, also exercise the deployed binary against
