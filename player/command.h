@@ -120,6 +120,7 @@ enum {
     MP_EVENT_CHAPTER_CHANGE,
 };
 
+bool mp_hook_registered(struct MPContext *mpctx, const char *type);
 bool mp_hook_test_completion(struct MPContext *mpctx, char *type);
 void mp_hook_start(struct MPContext *mpctx, char *type);
 int mp_hook_continue(struct MPContext *mpctx, int64_t client_id, uint64_t id);

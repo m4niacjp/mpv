@@ -1239,7 +1239,7 @@ static void transfer_playlist(struct MPContext *mpctx, struct playlist *pl,
     }
 }
 
-static void process_hooks(struct MPContext *mpctx, char *name)
+void mp_process_hooks(struct MPContext *mpctx, char *name)
 {
     mp_hook_start(mpctx, name);
 
@@ -1676,7 +1676,7 @@ static void play_current_file(struct MPContext *mpctx)
     mp_assert(mpctx->stop_play);
     mpctx->stop_play = 0;
 
-    process_hooks(mpctx, "on_before_start_file");
+    mp_process_hooks(mpctx, "on_before_start_file");
     if (mpctx->stop_play || !mpctx->playlist->current)
         return;
 
@@ -1768,7 +1768,7 @@ static void play_current_file(struct MPContext *mpctx)
 
     mp_assert(mpctx->demuxer == NULL);
 
-    process_hooks(mpctx, "on_load");
+    mp_process_hooks(mpctx, "on_load");
     if (mpctx->stop_play)
         goto terminate_playback;
 
@@ -1780,7 +1780,7 @@ static void play_current_file(struct MPContext *mpctx)
 
     open_demux_reentrant(mpctx);
     if (!mpctx->stop_play && !mpctx->demuxer) {
-        process_hooks(mpctx, "on_load_fail");
+        mp_process_hooks(mpctx, "on_load_fail");
         if (strcmp(mpctx->stream_open_filename, mpctx->filename) != 0 &&
             !mpctx->stop_play)
         {
@@ -1824,7 +1824,7 @@ static void play_current_file(struct MPContext *mpctx)
 
     check_previous_track_selection(mpctx);
 
-    process_hooks(mpctx, "on_preloaded");
+    mp_process_hooks(mpctx, "on_preloaded");
     if (mpctx->stop_play)
         goto terminate_playback;
 
@@ -1872,7 +1872,7 @@ static void play_current_file(struct MPContext *mpctx)
         }
     }
 
-    process_hooks(mpctx, "on_loaded");
+    mp_process_hooks(mpctx, "on_loaded");
     for (int t = 0; t < STREAM_TYPE_COUNT; t++) {
         for (int n = 0; n < mpctx->num_tracks; n++) {
             struct track *track = mpctx->tracks[n];
@@ -1995,7 +1995,7 @@ terminate_playback:
         m_config_notify_change_opt_ptr(mpctx->mconfig, &opts->pause);
     }
 
-    process_hooks(mpctx, "on_unload");
+    mp_process_hooks(mpctx, "on_unload");
 
     // time to uninit all, except global stuff:
     reinit_complex_filters(mpctx, true);
@@ -2088,7 +2088,7 @@ terminate_playback:
 
     mp_assert(mpctx->stop_play);
 
-    process_hooks(mpctx, "on_after_end_file");
+    mp_process_hooks(mpctx, "on_after_end_file");
 
     if (playlist_prev_continue) {
         struct playlist_entry *e = mp_next_file(mpctx, -1, false, true);

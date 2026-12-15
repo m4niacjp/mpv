@@ -305,8 +305,20 @@ static void output_chain_process(struct mp_filter *f)
 {
     struct chain *p = f->priv;
 
-    if (mp_pin_can_transfer_data(p->filters_in, f->ppins[0])) {
+    if (!p->public.video_input_pending &&
+        mp_pin_can_transfer_data(p->filters_in, f->ppins[0]))
+    {
         struct mp_frame frame = mp_pin_out_read(f->ppins[0]);
+
+        if (p->public.probe_video_input && frame.type == MP_FRAME_VIDEO) {
+            // Keep the frame upstream of the filters the hook can replace.
+            struct mp_image *img = frame.data;
+            p->public.input_params = img->params;
+            mp_pin_out_unread(f->ppins[0], frame);
+            p->public.video_input_pending = true;
+            mp_filter_wakeup(f);
+            return;
+        }
 
         if (frame.type == MP_FRAME_EOF)
             MP_VERBOSE(p, "filter input EOF\n");
@@ -330,11 +342,19 @@ static void output_chain_process(struct mp_filter *f)
     }
 }
 
+void mp_output_chain_continue_video(struct mp_output_chain *c)
+{
+    c->probe_video_input = false;
+    c->video_input_pending = false;
+    mp_filter_wakeup(c->f);
+}
+
 static void output_chain_reset(struct mp_filter *f)
 {
     struct chain *p = f->priv;
 
     p->public.ao_needs_update = false;
+    p->public.video_input_pending = false;
 
     p->public.got_output_eof = false;
 }

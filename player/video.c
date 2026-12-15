@@ -402,6 +402,7 @@ void reinit_video_chain_src(struct MPContext *mpctx, struct track *track)
     vo_c->filter =
         mp_output_chain_create(mpctx->filter_root, MP_OUTPUT_CHAIN_VIDEO);
     mp_output_chain_set_vo(vo_c->filter, vo_c->vo);
+    vo_c->filter->probe_video_input = mp_hook_registered(mpctx, "on_video_params");
     vo_c->filter->update_subtitles = filter_update_subtitles;
     vo_c->filter->update_subtitles_ctx = mpctx;
 
@@ -1225,6 +1226,15 @@ void write_video(struct MPContext *mpctx)
 
     if (!mpctx->vo_chain)
         return;
+    if (mpctx->vo_chain->filter->video_input_pending) {
+        mp_notify_property(mpctx, "video-params");
+        mp_process_hooks(mpctx, "on_video_params");
+        // A command during the hook can tear down the entire chain.
+        if (mpctx->vo_chain && mpctx->vo_chain->filter->video_input_pending)
+            mp_output_chain_continue_video(mpctx->vo_chain->filter);
+        return;
+    }
+
     struct track *track = mpctx->vo_chain->track;
     struct vo_chain *vo_c = mpctx->vo_chain;
     struct vo *vo = vo_c->vo;

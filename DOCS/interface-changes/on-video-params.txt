@@ -1,0 +1,4 @@
+add `on_video_params` hook
+
+Clients can read `video-params` and choose `vf` filters before the first
+video frame of a new output chain enters those filters.

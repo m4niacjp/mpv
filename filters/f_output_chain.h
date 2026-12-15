@@ -28,6 +28,10 @@ struct mp_output_chain {
     bool reconfig_happened;
 
     // --- for type==MP_OUTPUT_CHAIN_VIDEO
+    // Optionally pause before filtering the first video frame. When pending,
+    // input_params is ready and the caller must resume the chain.
+    bool probe_video_input;
+    bool video_input_pending;
     struct mp_image_params input_params;
     struct mp_image_params output_params;
     double container_fps;
@@ -53,6 +57,7 @@ struct mp_output_chain *mp_output_chain_create(struct mp_filter *parent,
 // For type==MP_OUTPUT_CHAIN_VIDEO only.
 struct vo;
 void mp_output_chain_set_vo(struct mp_output_chain *p, struct vo *vo);
+void mp_output_chain_continue_video(struct mp_output_chain *c);
 
 // Set the AO. The AO format will be used to determine the filter chain output.
 // The API user may be asked to update the AO midstream if ao_needs_update is

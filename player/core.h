@@ -560,6 +560,7 @@ struct playlist_entry *mp_check_playlist_resume(struct MPContext *mpctx,
                                                 struct playlist *playlist);
 
 // loadfile.c
+void mp_process_hooks(struct MPContext *mpctx, char *name);
 void mp_abort_playback_async(struct MPContext *mpctx);
 void mp_abort_add(struct MPContext *mpctx, struct mp_abort_entry *abort);
 void mp_abort_remove(struct MPContext *mpctx, struct mp_abort_entry *abort);

@@ -200,6 +200,16 @@ static void hook_remove(struct MPContext *mpctx, struct hook_handler *h)
     MP_ASSERT_UNREACHABLE();
 }
 
+bool mp_hook_registered(struct MPContext *mpctx, const char *type)
+{
+    struct command_ctx *cmd = mpctx->command_ctx;
+    for (int n = 0; n < cmd->num_hooks; n++) {
+        if (strcmp(cmd->hooks[n]->type, type) == 0)
+            return true;
+    }
+    return false;
+}
+
 bool mp_hook_test_completion(struct MPContext *mpctx, char *type)
 {
     struct command_ctx *cmd = mpctx->command_ctx;

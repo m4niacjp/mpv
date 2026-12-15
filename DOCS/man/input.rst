@@ -2106,7 +2106,18 @@ The following hooks are currently defined:
     starting playback. This has some usefulness if an API user wants
     to act on selected track metadata before the media is shown.
 
-    Ordered after ``on_preloaded``. and before ``playback-restart``.
+    Ordered after ``on_preloaded`` and before ``playback-restart``.
+
+``on_video_params``
+    Called with the first video frame held at the input of a new video
+    output chain. Read ``video-params`` here to select ``vf`` filters that
+    must apply to that frame. The filtered output and window dimensions
+    may still be unavailable. Do not wait for video output in the hook.
+
+    Register before loading the file. The hook runs once per video chain,
+    including when a track switch creates a new chain. Ordinary seeks and
+    later format changes do not trigger it. If no video frame is decoded
+    the hook does not run.
 
 ``on_unload``
     Run before closing a file, and before actually uninitializing
