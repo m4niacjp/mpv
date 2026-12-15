@@ -1,0 +1,1395 @@
+diff --git a/AGENTS.md b/AGENTS.md
+index 67a3391..0a9c376 100644
+--- a/AGENTS.md
++++ b/AGENTS.md
+@@ -29,8 +29,8 @@ A Windows-optimized mpv setup featuring NVIDIA RTX enhancements, custom GUI-driv
+ | `delete_current_file.lua` | Delete with OSD confirm → PowerShell |
+ | `modernz.lua` | OSC theme (prefer `scripts-opts/modernz.conf` for UI tweaks) |
+ | `remember-rtx.lua` | Persists RTX, render-detail, and playlist-sort selections |
+-| `remember-volume.lua` | Persists global `volume` / `mute` to `~~/remember-volume.state` |
+-| `audio-watchdog.lua` | Detects stalled WASAPI shared playback, logs incidents, and briefly cycles exclusive mode for bounded recovery; see `Docs/Reference/AUDIO_WATCHDOG.md` |
++| `remember-volume.lua` | Persists global `volume` / `mute` to `~~/remember-volume.state` |
++| `audio-watchdog.lua` | Detects stalled WASAPI shared playback, logs incidents, and briefly cycles exclusive mode for bounded recovery; see `Docs/Reference/AUDIO_WATCHDOG.md` |
+ | `nextfile.lua` | Intentionally empty placeholder |
+
+ ## Operational Rules
+@@ -43,17 +43,17 @@ A Windows-optimized mpv setup featuring NVIDIA RTX enhancements, custom GUI-driv
+ 7. **PIP entry points:** Use `script-message-to pip_toggle` (`apply` / `restore` / `toggle`) or menu/keybindings — not `apply-profile pip` alone — so `user-data/pip/active` is set (`pip-toggle.lua`). Defaults in `input.conf`: `Alt+v` apply, `Alt+Shift+v` restore, `Ctrl+v` toggle.
+ 8. **PIP resize stability:** The `[pip]` profile sets `auto-window-resize=no`. Keep this unless replacing the RTX/PIP sizing model; otherwise low-resolution videos with RTX VSR can snap the manually resized PIP window back when `d3d11vpp` scale changes.
+
+-## Technical Truths
+-- `audio-watchdog.lua` checks both `audio-pts` and `time-pos` for 5 seconds without progress during active WASAPI shared-mode audio/video. Pauses, seeks, buffering, EOF, absent tracks/timestamps, and exclusive playback are excluded. It cycles `audio-exclusive` for 2 seconds, restores shared mode on its timer/file changes/shutdown, and verifies progress. There are at most two automatic attempts per process with a 60-second cooldown; failed recovery disables further automatic attempts. Incident-only JSON logs rotate at 256 KiB in `~~/audio-watchdog.log`. Manual retry: `script-message-to audio_watchdog recover`. Coverage: `tests/audio-watchdog-regression.lua`.
++## Technical Truths
++- `audio-watchdog.lua` checks both `audio-pts` and `time-pos` for 5 seconds without progress during active WASAPI shared-mode audio/video. Pauses, seeks, buffering, EOF, absent tracks/timestamps, and exclusive playback are excluded. It cycles `audio-exclusive` for 2 seconds, restores shared mode on its timer/file changes/shutdown, and verifies progress. There are at most two automatic attempts per process with a 60-second cooldown; failed recovery disables further automatic attempts. Incident-only JSON logs rotate at 256 KiB in `~~/audio-watchdog.log`. Manual retry: `script-message-to audio_watchdog recover`. Coverage: `tests/audio-watchdog-regression.lua`.
+ - `nextfile.lua` is a dummy; folder navigation is handled by `autocreate-playlist=filter`.
+ - `modernz.lua` is a massive theme script; do not refactor unless absolutely necessary. Modify `scripts-opts/modernz.conf` for UI changes instead. Local `osc_init()`: when `vidscale` is scaling with the video (`auto`/`yes`) and OSD height is below the 720p design canvas, `unscaled_y` is set to `display_h` so the seekbar/fonts/icons stay 1:1 on any small window (PIP or manual resize); larger windows still scale up from 720p. The `vidscale=auto` comment in `scripts-opts/modernz.conf` notes this clamp.
+ - `quick-menu.lua` is pure Lua with hierarchical OSD (z=10000, above modernz); no temp files. Playlist sort items stay open (`keep_open`), mark the active mode with a ✓ prefix, and redraw when `user-data/playlist/sort-mode` / `sort-descending` change; the menu only labels and sends `script-message-to playlist_sort sort <mode>` (its `By Length` row sends `duration`, and `playlist-sort.lua` also accepts `length` as an alias). Playlist reorder is `playlist-sort.lua`: gate `prefetch-playlist` synchronously in `on_before_start_file` until autocreate sorting finishes, wait for `file-loaded`, debounce `playlist-count` (~150ms), fill sort keys off the playback path (`file_info` idle batches of 20; Length/`duration` via async per-directory Windows Shell `~~/media-durations.ps1` skipping the actively playing file whose live `duration` mpv already knows, with bounded-parallel async `ffprobe.exe` fallback for unsupported formats), then apply one `playlist-reorder` with a comma-separated index string (not a Lua string-list table; falls back to batched `playlist-move` of 8 if that command is missing) before restoring `prefetch-playlist` and retargeting prefetch (`random` shuffle also marks order applied for retargeting). The script fingerprints the ordered stable playlist entry IDs (`playlist/N/id`, with a filename/occurrence fallback), so playback keeps the same playlist order and a deletion preserves the survivor order; a new entry or changed order produces a different fingerprint for the next sort check. Before applying, it rechecks the entry sequence, and fallback moves track entry IDs so duplicate filenames do not cause stale-index moves. It waits for `user-data/playlist/sort-restored`. A manual sort publishes the chosen mode immediately so the arrow moves before reorder finishes. If the folder sibling list is not in yet, it stores `pending_manual_mode` and OSD-says it will sort when ready (`playlist-count` >= 2). `start-file` cancels in-flight sort (aborting active `ffprobe` handles while keeping same-folder `media-durations.ps1` warm) and clears `pending_manual_mode`. Directory autocreate itself is still filename/natural order until that sort runs. Manual sorts include Random, Name, Modify Date, **Date Created** (`ctime` on Windows), File Size, and **Length** (internal mode `duration`, via async Shell `media-durations.ps1` + async `ffprobe.exe` fallback), with OSD. Name sorting compares basenames case-insensitively, puts punctuation before digits and letters, and compares digit runs numerically (for example, 2 before 10). RTX toggles use `user-data/rtx/*`, observed by `rtx-video-auto.lua`. RTX toggles apply in PIP; vf stays aligned with menu/NVIDIA status. `mpv.conf` sets `osd-playlist-entry=filename`, so playlist OSD rows show filenames instead of embedded media titles. Menu rows also support optional `disabled` / `disabled_hint`: while `user-data/rtx/hdr-source` is true (pq/hlg source, published by `rtx-video-auto.lua`) the **RTX HDR** row is drawn grey, is never hover-highlighted, and its click only OSD-says the hint without changing the stored `user-data/rtx/hdr-enabled` preference.
+ - `playlist-sort.lua` `explorer` mode resolves the live Windows Explorer window's sort and item order for the loaded file's folder through `~~/explorer-sort.ps1`: first window whose `Folder.Self.Path` matches case-insensitively, primary `Document.SortColumns` column mapped to `name` / `mtime` / `ctime` / `size` / `duration` (`-` prefix = descending), plus UTF-8 non-folder basenames from `Folder.Items()` on lines 2..N. When all playlist entries match Explorer's live view order, that order is applied directly with zero `stat()`, `media-durations.ps1`, or `ffprobe.exe` calls (including for Explorer's `Length` / `System.Media.Duration` column). The lookup is async-only (`mp.command_native_async`) and starts as soon as the folder about to play is known (`on_before_start_file` hook, `user-data/playlist/sort-mode` change, or manual `sort` request), so it never blocks a file open; the hook's prefetch-gate property write is the one intentional synchronous write. One in-memory lookup per directory per mpv session (success and failure memoized, no disk persistence); an explicit manual **Explorer Order** click refreshes the cached entry and waits up to 1.5 s instead of prematurely running the fallback. If an automatic lookup is not ready when a sort pass runs, the pass waits up to 1.5 s, then uses the fallback; a late success silently re-sorts. No matching window, empty `SortColumns`, unsupported column, unrecognized output, or helper failure falls back to `user-data/playlist/fallback-mode` / `fallback-descending` (default `mtime` ascending, or the last concrete manual mode); early prefetch-gate release on memoized Explorer failure applies only to blocking `stat` modes (`mtime`/`ctime`/`size`), keeping `name`, `random`, and async `duration` gated until finalization. `explorer-sort.ps1` is machine-readable: exit 0 = found (UTF-8 stdout line 1 `SortColumns`, lines 2..N ordered basenames), exit 2 = folder not open in Explorer (expected/common), exit 1 = real error, with exactly one `explorer-sort: ...` stderr reason line for 1/2 that reaches the mpv log (verbose); multiple windows are scanned, IE-mode/busy windows are skipped, and per-window COM errors do not abort the scan. Concrete manual sorts refresh those fallback keys; Explorer Order publishes only the logical `explorer` mode, so the menu shows no ↑/↓ arrow and the OSD reads e.g. `Playlist: Explorer folder order (by length, shortest first)`. See [`Docs/Reference/QUICK_MENU.md`](Docs/Reference/QUICK_MENU.md).
+-- Render Detail uses `[detail-high]`, `[detail-medium]`, and `[detail-low]` profiles in `mpv.conf`, selected from Quick Menu via `user-data/detail/mode` (`nil` means high detail). It changes renderer/detail options only and does not alter RTX VSR/HDR state. The top level of `mpv.conf` loads `profile=detail-high` as the only startup baseline; the profiles set every option another profile changes and nest no other profile (not even `high-quality`), so switching is path-independent. `quick-menu.lua` treats High as already applied and only runs `apply-profile` for a switch (restored Medium/Low or a menu click), so a High start keeps command-line render options; a click applies the profile *before* publishing `user-data/detail/mode`. High Detail: `ewa_lanczos4sharpest` scale/cscale with `scale-antiring`/`cscale-antiring=0.8` (the preset's built-in value, which any value > 0 would replace), `dscale=hermite`, `error-diffusion` dither with `dither-depth=auto` (d3d11 detects the swapchain/link depth), 99.995 peak percentile, 0.30 contrast recovery, `hdr-contrast-smoothness=3.0`, two-pass deband (see [tuning notes](Docs/Reference/QUICK_MENU.md#render-detail-tuning)). Medium: `lanczos`/`hermite`, fruit dither, `hdr-compute-peak=auto` (on under gpu-next/d3d11), percentile 100, no contrast recovery, no deband. Low: bilinear, no dither/peak detection/deband; RTX VSR/HDR keep running and usually dominate GPU load. Global tone-mapping is `bt.2446a` (not toggled by detail profiles).
++- Render Detail uses `[detail-high]`, `[detail-medium]`, and `[detail-low]` profiles in `mpv.conf`, selected via `user-data/detail/mode` (`nil` means High). `profile=detail-high` supplies the startup baseline. Saved Medium/Low restore preserves explicitly supplied command-line render values. Deliberate menu selections apply a complete profile, and command success is checked before applied-state cache, mode publication or success OSD. A failed restore returns the shared mode to the last successful profile. All modes use fruit dithering with `dither-depth=auto`. High keeps sharp Lanczos scaling, HDR contrast tuning and two-pass deband. Medium uses Lanczos/Hermite and no deband. Low uses bilinear and disables peak detection/deband. Session-only menu controls toggle debanding, compare spline tone mapping, and compare Lanczos chroma in High. Switching detail modes resets profile-owned deband/chroma settings. The default global tone mapping remains `bt.2446a`. See `Docs/Reference/QUICK_MENU.md`.
+ - When VSR upscale is actually in `@rtxvideo` (`scaling-mode=nvidia`) and detail is High, `rtx-video-auto.lua` softens `scale`/`cscale` to `ewa_lanczos` and, when VSR scaling drops, restores only the values that softening displaced; an option changed meanwhile (user, or a `detail-*` profile applied just before its mode is published) is neither re-softened nor restored, and it never writes scalers otherwise, so profile and command-line scalers survive. Leaving High forgets the displaced values (the new profile already set its scalers). Medium Detail keeps its `lanczos` scalers with or without VSR, and Low Detail bilinear is never overridden. The VSR factor fits the unfiltered source into the full OSD canvas (minimum width/height ratio, with axes swapped for rotation; from 1.05x up, `scale=%.6f` plus a 1e-5 bias for d3d11vpp's truncation). Output-derived OSD margins are ignored to prevent a two-pixel feedback loop that repeatedly restarts RTX in fullscreen; window-size bursts are coalesced into one trailing rebuild (0.2 s).
+ - `remember-rtx.lua` is the sole writer for durable Quick Menu state in `~~/remember-rtx.state`: RTX VSR/HDR, render detail, and playlist sort mode/direction plus the Explorer-order fallback pair. It always publishes a valid `user-data/playlist/sort-mode` (default mtime/false if none), restores `user-data/playlist/fallback-mode` / `fallback-descending`, and sets `user-data/playlist/sort-restored=true` after init so `playlist-sort.lua` waits for last session's preference instead of racing autocreate. Its retained filename/options identifier supports the former RTX-only state file. It does not save playlist entries, playback position, PIP, tracks, or file-local/CLI state. `remember-volume.lua` separately owns volume/mute.
+ - Quick Menu's Subtitles submenu adjusts `sub-font-size` by `+2` / `-2` at runtime and deliberately does not use `sub-scale`. It also exposes runtime subtitle color presets, a checked Shadows toggle, and Special FX preserve/default actions via `sub-ass-override`.
+ - `delete_current_file.lua`: `[Y/Del]` confirm, `[N/Esc]` cancel; repeat `DEL` while dialog open is ignored (`dialog_state`). A delete already in flight (`pending_delete`) shows an OSD message instead of opening a second dialog. Prompt path does **not** stat the current file (avoids slow rclone metadata); missing files fail at delete time. Optional no-prompt: `script-message-to delete_current_file delete-now` (e.g. bind `Shift+DEL` in `input.conf` — not bound by default).
+ - `pip-toggle.lua` sets `user-data/pip/active` for PIP mode (use `script-message-to pip_toggle` / quick-menu PIP entries, not only `apply-profile pip`, so this flag is set).
+-- `rtx-video-auto.lua` does **not** skip `update_filter()` during PIP. It uses **`pip_vsr_scale_cache`** when the PIP window’s osd scale would be ≤1 but VSR stays enabled, so tiny windows do not spuriously drop VSR; cache is cleared on **`file-loaded`**. See [`Docs/Reference/RTX_VIDEO.md`](Docs/Reference/RTX_VIDEO.md). It also publishes session-only `user-data/rtx/hdr-source` at the top of `update_filter()` (false with no video track or unknown gamma), which Quick Menu reads to dim/disable its RTX HDR row for HDR sources; it never writes `user-data/rtx/hdr-enabled`.
++- `rtx-video-auto.lua` configures the first decoded frame in the local player's `on_video_params` hook before user filters process it. It clears managed VPP/tag filters in `on_loaded` so playlist transitions cannot carry SDR conversion into native HDR/unsupported input. Unknown transfer or hardware subtype bypasses conversion. HDR can initialize without OSD dimensions, and VSR waits for valid sizes. Older binaries use `video-reconfig` with weaker first-frame timing guarantees. PIP still uses `pip_vsr_scale_cache`, cleared per file. `user-data/rtx/hdr-source` is session-only and never changes the saved HDR preference. See `Docs/Reference/RTX_VIDEO.md`.
+ - `[pip]` disables `auto-window-resize` so user drag-resizes stick even if `rtx-video-auto.lua` rebuilds `d3d11vpp` with a new VSR scale after `osd-dimensions` changes.
+diff --git a/Docs/INTERNAL.md b/Docs/INTERNAL.md
+index 30938e1..3631af0 100644
+--- a/Docs/INTERNAL.md
++++ b/Docs/INTERNAL.md
+@@ -15,11 +15,11 @@
+ 3. **Main Features:**
+    - **RTX Video Enhancement:** Automatic Super Resolution and True HDR (RTX Video).
+     - **Playlist Management:** `Ctrl+Right-click` OSD menu to sort by Explorer Order/Random/Name/Modify Date/Date Created/File Size/Length. Explorer Order follows the live Windows Explorer window's sort and item order for the folder being opened (via `explorer-sort.ps1`, looked up asynchronously so opening a file never waits on PowerShell) and falls back to the last concrete manual mode when the window sort is unavailable or not ready within the 1.5 s wait. `playlist-sort.lua` gates prefetch until autocreate sorting finishes and silently applies the remembered sort after the current file has started (with async batch Windows Shell lengths via `media-durations.ps1` + async `ffprobe.exe` fallback), once per playlist set. Works with `autocreate-playlist=filter` in `mpv.conf`.
+-    - **Render Detail modes:** Quick Menu switches High/Medium/Low renderer profiles (High: `ewa_lanczos4sharpest` at the preset's 0.8 antiring, `hermite` downscaling, error-diffusion at the auto-detected depth, two-pass deband (see [tuning notes](Reference/QUICK_MENU.md#render-detail-tuning)); Medium: balanced `lanczos`/`hermite`, fruit dither, no deband; Low: bilinear, no dither/deband; VSR softens scale only in High while upscaling). `mpv.conf` loads High as the startup baseline. Choice is remembered.
++    - **Render Detail modes** provide sharp High, balanced Medium and bilinear Low rendering, all with fruit dithering at auto-detected depth. High uses two-pass debanding and additional HDR contrast processing. The selected mode is remembered. Explicit startup options survive any saved-mode restore, and session controls allow debanding, spline tone mapping and Lanczos chroma comparisons. See the [tuning notes](Reference/QUICK_MENU.md#render-detail-tuning).
+     - **Subtitle styling:** Quick Menu can adjust `sub-font-size` up/down by 2, change subtitle color, toggle shadows, and preserve/default ASS special effects at runtime.
+    - **Smart File Deletion:** `DEL` opens in-process confirmation (`Y` or `Del` confirm, `N`/`Esc` cancel); skips to next file in same folder.
+-   - **Volume memory:** `remember-volume.lua` restores global volume/mute from `remember-volume.state` on startup.
+-   - **Audio stall recovery:** `audio-watchdog.lua` detects frozen WASAPI shared playback, records diagnostics, briefly cycles exclusive audio, and restores shared mode with bounded retries. See [Audio watchdog](Reference/AUDIO_WATCHDOG.md).
++   - **Volume memory:** `remember-volume.lua` restores global volume/mute from `remember-volume.state` on startup.
++   - **Audio stall recovery:** `audio-watchdog.lua` detects frozen WASAPI shared playback, records diagnostics, briefly cycles exclusive audio, and restores shared mode with bounded retries. See [Audio watchdog](Reference/AUDIO_WATCHDOG.md).
+    - **Settings memory:** `remember-rtx.lua` restores RTX, render-detail, and playlist-sort selections from versioned `remember-rtx.state`.
+    - **Modern UI:** `modernz` theme for a clean OSC (On-Screen Controller).
+    - **rclone-friendly load:** `sub-auto` / `cover-art-auto` / `audio-file-auto=no` so playlist transitions do not `opendir` the parent mount for sidecars (prefetch does not cover that scan).
+@@ -32,7 +32,7 @@ AppData/Roaming/mpv/
+ ├── input.conf                  # Custom key bindings
+ ├── AGENTS.md                   # AI agent guide (rules, file map, technical truths)
+ ├── delete_current_file.ps1     # PowerShell delete helper (invoked from Lua)
+-├── explorer-sort.ps1           # Live Explorer SortColumns + item order lookup for 'explorer' sort mode (exit 0 found / 2 not open / 1 error)
++├── explorer-sort.ps1           # Live Explorer SortColumns + item order lookup for 'explorer' sort mode (exit 0 found / 2 not open / 1 error)
+ ├── media-durations.ps1         # Batch Windows Shell System.Media.Duration lookup for 'By Length' (duration) sort mode
+ ├── delete_current_file_confirm.pyw  # Legacy GUI confirm (not used; kept for reference)
+ ├── Docs/
+@@ -74,6 +74,7 @@ AppData/Roaming/mpv/
+ ### RTX Video Automation (`rtx-video-auto.lua`)
+ - Monitors `vo`, `gpu-api`, video dimensions, HDR state, and `user-data/pip/active` / RTX toggles.
+ - Automatically appends `d3d11vpp` filter with `scaling-mode=nvidia` and `nvidia-true-hdr=yes` when applicable. The VSR `scale` is the exact long-side fit (VSR from 1.05x up), so the VPP output matches the displayed size and gpu-next can skip its main scaler; window-size bursts rebuild the filter once after 0.2 s.
++- **First-frame configuration** uses the local `on_video_params` hook before the decoded frame enters user filters. `on_loaded` clears the previous file's managed VPP/tag filters. Native HDR and unsupported formats cannot inherit an SDR conversion. Unknown transfer/hardware formats bypass conversion. HDR does not wait for window sizing, while VSR requires target dimensions. Older binaries use `video-reconfig` with weaker first-frame timing guarantees. See [`Reference/RTX_VIDEO.md`](Reference/RTX_VIDEO.md).
+ - **VSR scaler softener:** While High Detail is selected and `@rtxvideo` includes `scaling-mode=nvidia`, sets `scale`/`cscale` to `ewa_lanczos`; when VSR scaling stops it restores only the values it displaced and otherwise never writes scalers. Medium Detail `lanczos` and Low Detail bilinear are left alone. Observes `user-data/detail/mode`, which Quick Menu publishes only after applying the profile.
+ - **PIP:** Always rebuilds the vf from `user-data/rtx/{vsr,hdr}-enabled` (no “freeze vf during PIP”). Uses **`pip_vsr_scale_cache`** when the PIP osd scale would be ≤1 but VSR remains enabled; details in [`Reference/RTX_VIDEO.md`](Reference/RTX_VIDEO.md).
+ - The `[pip]` profile sets `auto-window-resize=no` so manual PIP window resizing is preserved when RTX VSR / `d3d11vpp` recalculates scale on low-resolution videos.
+@@ -85,7 +86,7 @@ AppData/Roaming/mpv/
+ - **Playlist submenu:** Explorer Order (uses the live Explorer window's sort and view order for the opened folder; no ↑/↓ arrow), then Random (shuffle), By Name, By Modify Date, By Date Created (`ctime` on Windows), By File Size, **By Length** (internal mode `duration`; async Windows Shell `media-durations.ps1` + async `ffprobe.exe` fallback). Items stay open (`keep_open`), mark the active mode with a ✓ prefix, and redraw when `user-data/playlist/sort-mode` / `sort-descending` change. Clicks send `script-message-to playlist_sort` (the client name for `playlist-sort.lua`; `length` is accepted as an alias for `duration`). A manual sort publishes the chosen mode immediately so the arrow moves before reorder finishes; menu actions show OSD, auto-sort does not.
+ - **Explorer order (`explorer`):** `playlist-sort.lua` resolves the current file's directory through `explorer-sort.ps1` (`Shell.Application` → first window whose `Folder.Self.Path` matches case-insensitively → `Document.SortColumns` + UTF-8 non-folder basenames from `Folder.Items()`) and maps the primary column (`System.ItemNameDisplay`, `System.DateModified`, `System.DateCreated`, `System.Size`, `System.Media.Duration`; `-` prefix = descending). When all playlist entries match Explorer's live view order, `playlist-sort.lua` applies that order directly with zero `stat()` or duration probes. The lookup is async-only (`mp.command_native_async`), starts as soon as the directory about to play is known (`on_before_start_file` hook, `user-data/playlist/sort-mode` change, or manual request), and never blocks the load path; only the hook's prefetch-gate property write stays synchronous. One in-memory lookup per directory per mpv session (success and failure memoized, no disk persistence), with manual **Explorer Order** clicks refreshing the cached entry and waiting up to `EXPLORER_WAIT_SEC` (1.5 s) before falling back. If an auto lookup is not in yet, the pass waits up to 1.5 s, then uses the fallback; a late success triggers a silent re-sort. No matching window, empty `SortColumns`, unsupported column, or helper failure also falls back to `user-data/playlist/fallback-mode` / `fallback-descending` (default `mtime` ascending, or the last concrete manual mode). `explorer-sort.ps1` exits 0 (found; UTF-8 stdout line 1 `SortColumns`, lines 2..N ordered basenames), 2 (folder not open - expected/common), or 1 (real error); it scans multiple windows, skips IE-mode/busy windows, and writes one `explorer-sort: ...` stderr reason line for 1/2 that reaches the verbose mpv log. OSD reads for example `Playlist: Explorer folder order (by length, shortest first)`.
+ - **RTX Features submenu:** toggle RTX VSR (Super Resolution) and RTX HDR on/off; state written to `user-data/rtx/{vsr,hdr}-enabled` and read by `rtx-video-auto.lua` (including during PIP).
+-- **Render Detail submenu:** switch between `detail-high`, `detail-medium`, and `detail-low` mpv profiles; state is `user-data/detail/mode` (`nil` means high detail) and is restored by `remember-rtx.lua`. `mpv.conf` loads `profile=detail-high` as the startup baseline, so Quick Menu only applies a profile on a switch (a High start keeps command-line render options) and applies it before publishing the mode. High Detail: `ewa_lanczos4sharpest` with `scale-antiring`/`cscale-antiring=0.8`, `dscale=hermite`, `error-diffusion` / `dither-depth=auto`, two-pass deband (see [tuning notes](Reference/QUICK_MENU.md#render-detail-tuning)), `hdr-contrast-smoothness=3.0`; Medium Detail: balanced `lanczos`/`hermite`, fruit dither, `hdr-compute-peak=auto` (on under gpu-next/d3d11), no deband; Low Detail: bilinear, no dither/peak detection/deband (RTX VSR/HDR unchanged); tone-mapping `bt.2446a` stays global. Coverage: `tests/render-detail-regression.lua`.
++- **Render Detail submenu** selects `detail-high`, `detail-medium`, or `detail-low` through `user-data/detail/mode`, restored by `remember-rtx.lua`. Initial restores preserve explicit command-line render values. Menu selections apply the full profile and check command success before publishing a mode. High keeps its sharp scaling, HDR tuning and two-pass deband, with fruit dithering. Medium uses Lanczos/Hermite, fruit and no deband. Low uses bilinear, fruit and no peak detection/deband. Three session controls allow debanding, spline tone mapping and High Lanczos chroma comparisons. `bt.2446a` remains the default global tone map. See [`Reference/QUICK_MENU.md`](Reference/QUICK_MENU.md) and `tests/render-detail-regression.lua`.
+ - **Subtitles submenu:** adjust `sub-font-size` by `+2` or `-2`, set color presets, toggle Shadows with a checked menu item, and preserve/default ASS special effects; actions keep the menu open for repeated clicks.
+ - **PIP submenu:** calls `script-message-to pip_toggle` (`apply` / `restore` / `toggle`) so `user-data/pip/active` is set by `pip-toggle.lua`.
+
+diff --git a/Docs/Reference/QUICK_MENU.md b/Docs/Reference/QUICK_MENU.md
+index 78ba9fd..bcb97b2 100644
+--- a/Docs/Reference/QUICK_MENU.md
++++ b/Docs/Reference/QUICK_MENU.md
+@@ -34,7 +34,7 @@ show filenames instead of embedded media titles.
+ |-----------|-----------------|
+ | **Playlist** | Explorer Order / Random (Shuffle) / By Name / By Modify Date / By Date Created / By File Size / By Length |
+ | **RTX Features** | RTX VSR (toggle) / RTX HDR (toggle; dimmed and non-interactive while the source is already HDR) |
+-| **Render Detail** | High Detail / Medium Detail / Low Detail |
++| **Render Detail** | High Detail / Medium Detail / Low Detail / Debanding / Spline tone mapping / Lanczos chroma |
+ | **Subtitles** | Font Size +2 / Font Size -2 / Color presets / Shadows toggle / Special FX preserve/default |
+ | **PIP** | Enable / Exit / Toggle (`script-message-to pip_toggle`, same targets as `input.conf`) |
+
+@@ -43,17 +43,30 @@ show filenames instead of embedded media titles.
+ - **Explorer order:** resolves the loaded file's folder through `explorer-sort.ps1` (live Explorer `Document.SortColumns` + UTF-8 non-folder basenames from `Folder.Items()`, first window whose path matches case-insensitively) and maps the primary column plus its `-` / `+` direction prefix. When all playlist entries match Explorer's live view order, `playlist-sort.lua` applies it directly without `stat()` or duration probing (including for Explorer's `Length` / `System.Media.Duration` column). The lookup is async-only (`mp.command_native_async`, started as soon as the directory about to play is known), so it never blocks the file-open path. One query per directory per mpv session (success and failure memoized, no disk persistence); clicking **Explorer Order** manually refreshes the cached directory and waits up to 1.5 s instead of prematurely falling back. If an auto result is not in yet, a sort pass waits up to 1.5 s, then uses the fallback; a late success silently re-sorts. No matching window, empty `SortColumns`, unsupported column, or helper failure falls back to `user-data/playlist/fallback-mode` / `fallback-descending` (default `mtime` ascending, or the last concrete manual mode).
+ - **RTX state** is shared with `rtx-video-auto.lua` via `user-data/rtx/{vsr,hdr}-enabled`. Toggles apply during PIP as well; `rtx-video-auto.lua` rebuilds the `d3d11vpp` vf from that user-data (see [`RTX_VIDEO.md`](RTX_VIDEO.md) for PIP + `pip_vsr_scale_cache`). `remember-rtx.lua` persists both toggles. `rtx-video-auto.lua` also publishes session-only `user-data/rtx/hdr-source` (true when the current source gamma is pq/hlg). While it is true, the **RTX HDR** row renders dimmed and ignores clicks so it cannot misread as enabled; the stored `user-data/rtx/hdr-enabled` preference is left untouched and still applies to SDR content.
+ - **Render detail state** uses `user-data/detail/mode`; `nil` means High Detail. Selecting a mode applies the matching `mpv.conf` profile (`detail-high`, `detail-medium`, or `detail-low`) *before* publishing the mode, so observers such as `rtx-video-auto.lua` never see a mode ahead of its scalers; RTX VSR/HDR toggles are not changed. `remember-rtx.lua` restores the choice on the next run.
+-- **Startup baseline:** the top level of `mpv.conf` loads `profile=detail-high`, and `quick-menu.lua` starts with High marked as applied. A `nil`/`"high"` start therefore applies nothing (command-line render options such as `--scale` or `--dither-depth` survive); a restored Medium/Low is applied once. The three profiles set every option another profile changes and nest no other profile, so a mode yields the same options whatever mode came before.
+-- **High Detail** (`[detail-high]`): `scale`/`cscale`=`ewa_lanczos4sharpest` with `scale-antiring`/`cscale-antiring=0.8` (the libplacebo preset's built-in value; any value above 0 replaces it), `dscale=hermite`, correct/linear downscaling and sigmoid upscaling, `dither=error-diffusion` with `dither-depth=auto` (d3d11 detects min(swapchain depth, link bit depth)), `hdr-compute-peak=yes`, `hdr-peak-percentile=99.995`, `hdr-contrast-recovery=0.30`, `hdr-contrast-smoothness=3.0`, two-pass deband (`iterations=2`, `threshold=35`, `range=12`, `grain=16`). Global `tone-mapping=bt.2446a`. While VSR upscale is active, `rtx-video-auto.lua` softens `scale`/`cscale` to `ewa_lanczos` (see [`RTX_VIDEO.md`](RTX_VIDEO.md)).
++- **Startup baseline** uses `profile=detail-high` in the top level of `mpv.conf`. Quick Menu preserves explicitly supplied command-line values while restoring any saved mode, including Medium and Low. A deliberate mode selection applies the complete profile. Profile success is checked before publishing the mode or showing success. A failed restore returns `user-data/detail/mode` to the last applied mode. The three profiles set every option another profile changes and nest no other profile, so switching remains independent of the previous mode.
++- **High Detail** (`[detail-high]`): `scale`/`cscale`=`ewa_lanczos4sharpest` with `scale-antiring`/`cscale-antiring=0.8` (the libplacebo preset's built-in value; any value above 0 replaces it), `dscale=hermite`, correct/linear downscaling and sigmoid upscaling, `dither=fruit` with `dither-depth=auto` (d3d11 detects min(swapchain depth, link bit depth)), `hdr-compute-peak=yes`, `hdr-peak-percentile=99.995`, `hdr-contrast-recovery=0.30`, `hdr-contrast-smoothness=3.0`, two-pass deband (`iterations=2`, `threshold=35`, `range=12`, `grain=16`). Global `tone-mapping=bt.2446a`. While VSR upscale is active, `rtx-video-auto.lua` softens `scale`/`cscale` to `ewa_lanczos` (see [`RTX_VIDEO.md`](RTX_VIDEO.md)).
+ - **Medium Detail** (`[detail-medium]`): balanced default-like rendering with `scale`/`cscale`=`lanczos`, `dscale=hermite`, zero antiring, correct/linear downscaling and sigmoid upscaling enabled, `dither=fruit` with `dither-depth=auto`, `hdr-compute-peak=auto` (on under gpu-next/d3d11), `hdr-peak-percentile=100`, `hdr-contrast-recovery=0`, `hdr-contrast-smoothness=3.5`, and deband disabled. VSR does not replace these `lanczos` scalers.
+-- **Low Detail** (`[detail-low]`): bilinear scaling, dither and deband disabled, and HDR peak/recovery processing disabled to lower the renderer's GPU demand. RTX VSR/HDR keep running and usually dominate GPU load; turn them off in RTX Features for the lowest load. VSR does not replace the bilinear scalers.
+-- **Coverage:** `tests/render-detail-regression.lua` checks the startup baseline, apply-before-publish ordering, and profile path-independence against the live `mpv.conf`.
++- **Low Detail** (`[detail-low]`): bilinear scaling, fruit dithering with `dither-depth=auto`, deband disabled, and HDR peak/recovery processing disabled to lower the renderer's GPU demand. RTX VSR/HDR keep running and usually dominate GPU load; turn them off in RTX Features for the lowest load. VSR does not replace the bilinear scalers.
++- **Coverage** in `tests/render-detail-regression.lua` checks startup option precedence, failed switches, apply-before-publish ordering, session controls, and profile path independence against `mpv.conf`.
+ - **Subtitle styling actions** adjust `sub-font-size` by 2 points, change `sub-color`, toggle shadows with a checked menu item, and switch `sub-ass-override` between preserving ASS styling/effects and mpv's default override mode. They keep the submenu open for repeated clicks and do not touch `sub-scale`.
+ - **Special FX: Preserve** sets `sub-ass-override=no`, rendering ASS subtitles as authored by the subtitle script. **Special FX: Default** restores mpv's default `sub-ass-override=scale`, which applies mpv style overrides and `sub-scale`.
+-- **Layout on resize:** Designed sizes (font 24, row 40, panel 360) stay 1:1 until the window is shorter than a full 5-item root panel (~216px: `PAD_Y*2 + ROW_H*5`). Then `layout_params()` scales down just enough to fit, floored at 0.85×, with mins font 20 / row 30 / panel 280. This applies to any small window (PIP or manual resize), not only PIP. An open menu is re-clamped and redrawn by `relayout_open_menu()` on `osd-dimensions`.
++- **Layout on resize** fits the longest submenu, currently eight subtitle rows. Base sizes are font 24, row 40 and panel width 360. Below a 336-pixel OSD height, the layout shrinks with a 0.40 scale floor and minima of font 10, row 16 and panel width 180. This keeps the added controls reachable in small PIP windows. Open panels are clamped and redrawn on `osd-dimensions` changes.
+
+ ## Render Detail tuning
+
++The three additional checked rows support comparisons during the current
++session. **Debanding** toggles the renderer's actual `deband` option without
++changing detail or RTX settings. Switching to a different detail mode restores the profile's
++debanding policy. **Spline tone mapping** selects `spline` and toggles back to
++the previous tone-mapping choice. **Lanczos chroma** is available in High and
++uses `cscale=lanczos` with `cscale-antiring=0` for comparison with the profile's
++sharp chroma filter. Its check mark identifies an active comparison. Toggling off restores captured
++values only if those options still have the comparison values, preserving
++subsequent user changes. Switching to a different detail mode
++resets the chroma comparison. The chroma row is disabled while VSR is active
++so the comparison cannot replace the VSR softening scaler. These controls are session-only and
++leave saved mode/RTX preferences as they are.
++
+ High uses two deband passes instead of the default one. Its threshold, range
+ and grain are lower than the defaults of 48, 16 and 32 respectively; the
+ profile values are listed above. This is not uniformly lighter processing.
+@@ -70,14 +83,19 @@ HDR, display mode, window size, Render Detail and RTX settings fixed. Record
+ `video-params`, `video-out-params` and `video-target-params`, including
+ `min-luma`, `max-luma`, `max-cll` and `max-fall` where available, plus the
+ detected peak from stats. Filtered output is required for RTX HDR; source and
+-target black levels affect tone-map bypass. Judge the displayed result:
+-ordinary screenshots do not faithfully capture HDR display brightness.
++target black levels affect tone-map bypass. Judge the result on the HDR display because ordinary screenshots do not
++faithfully capture its brightness.
++
++High and Low use fruit dithering. The December 2026 local D3D11 tests
++identified error diffusion as High's largest renderer cost. Blue-noise
++rendering retains dithering on both 8-bit and 10-bit output, and Low's measured
++additional cost was small. Keep `dither-depth=auto` so output depth is detected.
++Inspect gradients, motion and stats page 2 after warm-up when changing it.
+
+-For High's dithering, compare `error-diffusion`, `fruit` and `ordered` with
+-the same clip and output conditions. Inspect motion artifacts and per-pass GPU
+-times on stats page 2 after warm-up. Prefer a change only when the visual or
+-timing comparison supports it. Low's disabled dithering remains a performance
+-choice; rounding error can occur with either 8-bit or 10-bit output.
++Lanczos chroma can reduce High's work for 4K 4:2:0 material downscaled to
++1440p. Check saturated edges before choosing it for a session. RTX HDR output
++is RGB, so a chroma scaler is inactive there. Neither the default chroma filter
++nor the global `tone-mapping=bt.2446a` is changed automatically.
+
+ Keep `hdr-contrast-smoothness=3.0` and `allow-delayed-peak-detect=yes`.
+ Neither monitor DPI nor unmeasured performance validates those choices.
+@@ -122,15 +140,16 @@ MBTN_LEFT click → on_click()
+
+ | Base constant | Value | Runtime field | Purpose |
+ |---------------|-------|-----------------|---------|
+-| `PANEL_W_BASE` | 360 | `layout_params().panel_w` | Panel width (min 280) |
+-| `ROW_H_BASE` | 40 | `row_h` | Row height (min 30) |
+-| `FONT_SZ_BASE` | 24 | `font_sz` | Font size (min 20) |
++| `PANEL_W_BASE` | 360 | `layout_params().panel_w` | Panel width (min 180) |
++| `ROW_H_BASE` | 40 | `row_h` | Row height (min 16) |
++| `FONT_SZ_BASE` | 24 | `font_sz` | Font size (min 10) |
+ | `PAD_X_BASE` | 16 | `pad_x` | Horizontal text padding |
+ | `PAD_Y_BASE` | 8 | `pad_y` | Vertical panel padding |
+ | `GAP_BASE` | 2 | `gap` | Gap between root and submenu |
+-| `MIN_SCALE` | 0.85 | scale factor floor | Shrink floor when the window is shorter than a full root panel |
++| `MAX_ITEM_COUNT` | 8 | longest panel | Includes the eight subtitle rows |
++| `MIN_SCALE` | 0.40 | scale factor floor | Shrink floor when the window is shorter than the longest panel |
+
+-`layout_params()` keeps factor 1.0 until `osd-height` is below a full 5-item root panel (`PAD_Y_BASE*2 + ROW_H_BASE*ROOT_ITEM_COUNT` ≈ 216px). Then it uses `max(0.85, osd-height / full_h)` and the per-field mins above. Independent of `user-data/pip/active`.
++`layout_params()` keeps factor 1.0 until `osd-height` falls below `PAD_Y_BASE*2 + ROW_H_BASE*MAX_ITEM_COUNT` (336 pixels). It then uses `max(0.40, osd-height / full_h)` and the per-field minima above, independently of PIP state.
+
+ ### Menu Tree Structure
+
+@@ -163,6 +182,9 @@ DETAIL_MENU = {
+     { label = "High Detail", action = fn, checked = fn }, -- applies detail-high
+     { label = "Medium Detail", action = fn, checked = fn }, -- applies detail-medium
+     { label = "Low Detail",  action = fn, checked = fn }, -- applies detail-low
++    { label = "Debanding", action = fn, checked = fn },
++    { label = "Spline tone mapping", action = fn, checked = fn },
++    { label = "Lanczos chroma", action = fn, checked = fn, disabled = fn },
+ }
+
+ SUBTITLE_MENU = {
+@@ -201,7 +223,8 @@ Items with `submenu` expand on hover. Items with `checked` are toggles (✓ indi
+ - **`draw_panel(ass, p)`** — Renders background rect, border, hover highlight, text labels (with ✓ prefix for checked items), and ▶ arrow for submenu parents; disabled rows are drawn in grey with no hover highlight
+ - **`request_playlist_sort(mode)`** — `script-message-to playlist_sort sort <mode>`
+ - **`rtx_get(key)` / `rtx_set(key, val)` / `rtx_toggle(key)`** — Read/write `user-data/rtx/{key}-enabled`
+-- **`detail_get()` / `detail_set(mode)`** — Read `user-data/detail/mode`; `detail_set` first applies `detail-high`, `detail-medium`, or `detail-low` via `apply_detail_mode()` (skipped when that mode is already applied; High counts as applied at startup), then publishes the mode
++- **`detail_get()` / `detail_set(mode)`** read the last successfully applied mode and apply the selected profile before publishing `user-data/detail/mode`. Repeated same-mode clicks are skipped after startup overrides have been replaced.
++- **`toggle_deband()` / `toggle_spline()` / `toggle_lanczos_chroma()`** change session rendering choices without persisting them.
+ - **`adjust_sub_font_size(delta)`** — Adjust `sub-font-size` by `delta`, clamped to 1 minimum
+ - **`set_sub_color(label, color)` / `toggle_sub_shadow()` / `set_sub_ass_effects(preserve)`** — Runtime subtitle color, checked shadow toggle, and ASS special effects controls
+
+diff --git a/Docs/Reference/REMEMBER_SETTINGS.md b/Docs/Reference/REMEMBER_SETTINGS.md
+index 4918b99..232d1be 100644
+--- a/Docs/Reference/REMEMBER_SETTINGS.md
++++ b/Docs/Reference/REMEMBER_SETTINGS.md
+@@ -14,6 +14,9 @@ The versioned JSON file `~~/remember-rtx.state` contains:
+ - Playlist sort mode and direction, plus the fallback mode/direction used when
+   Explorer Order cannot resolve a live Explorer window
+
++The debanding, tone-mapping and chroma comparison rows are session-only.
++Their option values are excluded from this file.
++
+ The playlist setting is a sorting preference, not a saved playlist. On the next
+ multi-file playlist, `playlist-sort.lua` applies the remembered mode and direction.
+ The script never stores playlist paths, URLs, the current file, playback
+@@ -38,8 +41,10 @@ a new shuffle is performed for each distinct playlist set.
+    session's preference instead of racing autocreate.
+ 2. `quick-menu.lua` applies a restored `detail-medium` or `detail-low`
+    profile; a restored `high` applies nothing because `mpv.conf` already
+-   loaded `profile=detail-high` as the startup baseline (so command-line
+-   render options survive). It only shows playlist sort labels (it sends
++   loaded `profile=detail-high` as the startup baseline. Explicit command-line
++   render values are preserved during every initial saved-mode restore. A
++   deliberate menu selection applies the complete preset. Failed restores
++   publish the last successfully applied mode. It only shows playlist sort labels (it sends
+    `script-message-to playlist_sort sort <mode>`). Playlist sort items stay
+    open (`keep_open`) and redraw when `user-data/playlist/sort-mode` /
+    `sort-descending` change.
+diff --git a/Docs/Reference/RTX_VIDEO.md b/Docs/Reference/RTX_VIDEO.md
+index f11e713..c950b8c 100644
+--- a/Docs/Reference/RTX_VIDEO.md
++++ b/Docs/Reference/RTX_VIDEO.md
+@@ -21,9 +21,25 @@ The `scripts/rtx-video-auto.lua` script automates the application of the `d3d11v
+
+ The script monitors several mpv properties and updates the filter chain whenever they change.
+
+-**Apply timing:** `@rtxvideo` is applied **synchronously in the `on_loaded` hook** (before `reinit_video_chain` / first presented frame), not on `file-loaded` + `mp.add_timeout(0, ...)`. If size or pixel format is still unknown at hook time, the script does not remove an existing filter. `video-reconfig` is a synchronous fallback once decoder params exist. `file-loaded` only clears `pip_vsr_scale_cache`. `mp.add_timeout(0, update_filter)` coalesces `user-data/rtx/*`/PIP observers. `osd-dimensions` / `display-width` / `display-height` changes use a leading-edge debounce: the first change updates on the next tick, and further changes within `RESIZE_DEBOUNCE_SEC` (0.2 s) collapse into one trailing update with the final size, so dragging a window rebuilds the VPP twice rather than per pixel.
+-
+-Early size/format (when `video-params` is still empty): `current-tracks/video/demux-w` / `demux-h`, then `width` / `height`; pixelformat from `video-params/pixelformat` or `current-tracks/video/format-name`. `last_spec` skips `vf remove` + `append` when the VPP spec is unchanged (playlist-next).
++The local player exposes `on_video_params`, which holds the first decoded
++frame before user filters run. The script configures `@rtxvideo` in that hook
++using the frame's actual pixel format and transfer metadata. `on_loaded`
++clears the preceding file's labelled filters and retains the VP9 decoder-pool
++workaround. This prevents an SDR conversion filter from carrying into native
++HDR or unsupported input on playlist transitions. Older players use
++`video-reconfig` as a fallback and can present an initial unconverted frame.
++HDR conversion can initialize without OSD dimensions. VSR waits for valid
++source and target sizes.
++
++Property/PIP changes coalesce through `mp.add_timeout(0, ...)`.
++`osd-dimensions` / `display-width` / `display-height` changes use the existing
++0.2-second leading/trailing debounce to avoid rebuilding VPP on every resize
++notification.
++
++Decoded `video-params` supplies the pixel format and transfer metadata.
++Unknown transfer or hardware subtype bypasses conversion. Known unsupported
++formats remove the managed filters. `last_spec` suppresses redundant filter
++rebuilds only after a successful VPP append.
+
+ ### 1. RTX Super Resolution (Upscaling)
+ - **Trigger:** When the target display/window size is larger than the video source resolution.
+@@ -33,11 +49,11 @@ Early size/format (when `video-params` is still empty): `current-tracks/video/de
+
+ ### 2. RTX HDR (Inverse Tone Mapping)
+ - **Trigger:** When the source material is SDR (Standard Dynamic Range).
+-- **HDR Detection:** Checks `video-params/gamma`. If it is NOT `pq`, `hlg`, `st2084`, or `smpte2084`, the source is treated as SDR.
++- **HDR detection** checks the decoded `video-params/gamma`. PQ/ST 2084 and HLG bypass RTX HDR. Unknown transfer bypasses conversion until decoded metadata is available. Native HDR can still use VSR.
+ - **Published fact:** Every `update_filter()` publishes that result as session-only `user-data/rtx/hdr-source` (`true` for HDR); Quick Menu reads it to dim its RTX HDR row.
+ - **Parameters:** Adds `nvidia-true-hdr=yes` to the filter.
+-- **Peak tag (`@rtxluma`):** `d3d11vpp` tags RTX HDR output as BT.2020/PQ with `max-luma=1000`, which mpv itself logs as a guess. With a lower NVIDIA peak, gpu-next would tone-map the already-mapped image a second time (`bt.2446a`, plus High Detail's `hdr-contrast-recovery=0.30`), adding contrast/"punch". Whenever the spec contains `nvidia-true-hdr`, the script appends `@rtxluma:format=max-luma=<hdr_peak>` as a **separate** `vf append` after `@rtxvideo` (never in the same list), so if mpv rejects the tag RTX VSR/HDR keep running and a warning is logged. Removal drops `@rtxluma` then `@rtxvideo`, one `vf remove` per label present.
+-- **Option:** `hdr_peak` (default `850`, the NVIDIA App "Peak brightness (nits)" value for the ASUS XG27AQDMG). Keep it equal to the NVIDIA slider. Override with `script-opts-append=rtx-video-auto-hdr_peak=<nits>` or `script-opts/rtx-video-auto.conf`; `0` disables the tag (mpv's 1000-nit guess applies).
++- **Peak tag (`@rtxluma`)** describes the assumed peak of NVIDIA's HDR conversion. `d3d11vpp` initially guesses 1000 nits. The script appends `@rtxluma:format=max-luma=<hdr_peak>` in a separate command after a successful HDR-enabled VPP append. This metadata can improve tone mapping when it matches the configured conversion peak. Matching peak values alone does not guarantee tone-map bypass because source and target black levels also affect the curve. Removal drops `@rtxluma` before `@rtxvideo`. A rejected tag warns while leaving VPP running. A failed VPP append never adds a peak tag or caches a successful application.
++- **Option** `hdr_peak` defaults to `850`. This is the script's assumed conversion peak. Verify the NVIDIA App's "Peak brightness (nits)" setting before changing it. Windows display target metadata can legitimately report a different peak. Use `script-opts/rtx-video-auto.conf` with `hdr_peak=<verified nits>`, or the global `script-opts-append=rtx-video-auto-hdr_peak=<nits>` example above all profiles in `mpv.conf`. A value of `0` disables the tag and leaves the filter's 1000-nit guess.
+
+ ### 3. Pixel Format Support
+ The script only enables the filter for specific supported pixel formats:
+@@ -56,6 +72,8 @@ When `@rtxvideo` includes `scaling-mode=nvidia` (VSR upscale actually applied),
+
+ - HDR-only `@rtxvideo` (`nvidia-true-hdr` without `scaling-mode=nvidia`) does **not** soften.
+ - Leaving High forgets the displaced values without writing: Quick Menu has already applied the new `detail-*` profile, whose scalers must stay.
++- The session Lanczos chroma comparison is disabled while the actual `@rtxvideo` filter uses VSR. A comparison already active before VSR can resume when VSR stops.
++- A forced same-High profile reapplication sends `script-message-to rtx_video_auto detail-applied`, allowing VSR to capture the new profile values. The handler is idempotent and keeps displaced values when the options are already softened. Normal mode changes use the detail observer.
+ - Softening runs after each filter update and directly when `user-data/detail/mode` changes. Quick Menu applies `apply-profile detail-*` *before* publishing the mode, so the profile's scalers are in place when this observer runs (a same-tick deferral does not order work across script threads).
+ - With RTX HDR active the VPP outputs RGB (`x2bgr10`), so `cscale` has no chroma plane to scale and only `scale` matters; libplacebo also skips sigmoid upscaling for that HDR image.
+
+@@ -120,7 +138,7 @@ The filter is applied with the label `@rtxvideo` to allow targeted removal and r
+ 4. With RTX HDR active, the log also shows `RTX HDR output tagged max-luma=850`, and `print-text ${video-out-params/max-luma}` should print that value instead of `1000`.
+ 5. Press `vf` to see the current video filter chain; `print-text ${video-out-params/w}x${video-out-params/h}` should follow the source fitted into the window; even-pixel and pixel-aspect rounding can leave a one-pixel border.
+ 6. With High Detail + VSR on, check `print-text ${scale}` → `ewa_lanczos`; toggle VSR off → `ewa_lanczos4sharpest` (or whatever `scale` was before softening). Medium Detail should stay `lanczos` with VSR on or off, and Low Detail should stay `bilinear`.
+-7. Mock coverage: `tests/render-detail-regression.lua` (fit factors, margin-feedback regression, rotated/tall windows, 1.05x threshold, resize debounce, softening restore) and `tests/quick-menu-rtx-hdr-regression.lua` (Section C: `@rtxluma` max-luma tag appended separately after `@rtxvideo`, only with `nvidia-true-hdr`, removed first, `hdr_peak` override/`0`, and a rejected tag leaving RTX running). Both harnesses stub `mp.options`.
++7. Mock coverage: `tests/render-detail-regression.lua` (fit factors, margin-feedback regression, rotated/tall windows, 1.05x threshold, resize debounce, softening restore) and `tests/quick-menu-rtx-hdr-regression.lua` (Section C: `@rtxluma` max-luma tag appended separately after `@rtxvideo`, only with `nvidia-true-hdr`, removed first, `hdr_peak` override/`0`, and a rejected tag leaving RTX running). Both harnesses stub `mp.options`. First-frame hook coverage includes absent OSD size, unknown formats/transfers, native PQ/HLG, mixed playlist transitions and a rejected VPP append. VSR tests cover same-High profile reset, observer-before-message ordering and duplicate notification.
+
+ ## Limitations
+
+diff --git a/mpv.conf b/mpv.conf
+index b4a6fd1..e178a3e 100644
+--- a/mpv.conf
++++ b/mpv.conf
+@@ -114,14 +114,25 @@ target-colorspace-hint=auto
+ tone-mapping=bt.2446a
+ # Peak detection and contrast recovery are per Render Detail mode (see below).
+
++# RTX Video
++# scripts/rtx-video-auto.lua adds d3d11vpp for RTX Super Resolution and SDR HDR
++# conversion. Windows HDR and NVIDIA Video Enhancement must be enabled.
++# The optional @rtxluma tag describes the NVIDIA conversion peak. It does not
++# guarantee tone-map bypass because source/target black and peak levels differ.
++# Verify the NVIDIA App "Peak brightness (nits)" setting before overriding
++# hdr_peak (script default 850). The display target can report a different peak.
++# Prefer script-opts/rtx-video-auto.conf with hdr_peak=<verified nits>, or set
++# the following global option here, above all profiles:
++#script-opts-append=rtx-video-auto-hdr_peak=850
++
+ # ==============================================================================
+ # Render Detail (High Detail baseline)
+ # ==============================================================================
+ # Scaling, dithering, debanding and HDR peak/contrast options live only in the
+ # [detail-*] profiles below. High Detail is loaded here as the startup baseline;
+ # quick-menu.lua treats it as already applied and only switches profiles when
+-# Medium/Low is selected or restored, so command-line render options survive
+-# a High Detail start.
++# Medium/Low is selected or restored. Explicit command-line render options
++# survive the initial saved-mode restore. A menu click applies the full preset.
+ profile=detail-high
+
+ # Each detail profile sets every option another one changes (deband-* tuning
+@@ -140,7 +151,8 @@ cscale-antiring=0.8
+ correct-downscaling=yes
+ linear-downscaling=yes
+ sigmoid-upscaling=yes
+-dither=error-diffusion
++# Blue-noise dithering avoids error-diffusion GPU cost during playback.
++dither=fruit
+ # d3d11 detects min(swapchain depth, link BitsPerColor), which is 10 on a
+ # 10-bit link; a fixed 10 would under-dither an 8-bit swapchain.
+ dither-depth=auto
+@@ -182,7 +194,7 @@ cscale-antiring=0
+ correct-downscaling=no
+ linear-downscaling=no
+ sigmoid-upscaling=no
+-dither=no
++dither=fruit
+ dither-depth=auto
+ hdr-compute-peak=no
+ hdr-peak-percentile=100
+@@ -190,16 +202,6 @@ hdr-contrast-recovery=0
+ hdr-contrast-smoothness=3.5
+ deband=no
+
+-# RTX Video
+-# scripts/rtx-video-auto.lua adds d3d11vpp automatically:
+-# - RTX Super Resolution when the video is being upscaled
+-# - RTX HDR for SDR input, tagged max-luma=<hdr_peak> (@rtxluma) so gpu-next
+-#   does not tone-map it again; keep hdr_peak equal to the NVIDIA App
+-#   "Peak brightness (nits)" slider (script default 850):
+-#script-opts-append=rtx-video-auto-hdr_peak=850
+-# Windows HDR must still be enabled for HDR output on the display.
+-# NVIDIA App / Control Panel still needs RTX Video Enhancement enabled.
+-
+ # pip-profile (managed)
+ [pip]
+ profile-desc=Small always-on-top borderless window (PIP style)
+diff --git a/scripts/quick-menu.lua b/scripts/quick-menu.lua
+index b388ea0..79f0d59 100644
+--- a/scripts/quick-menu.lua
++++ b/scripts/quick-menu.lua
+@@ -3,7 +3,7 @@
+ --
+ --   Playlist      ►   sorts via playlist-sort.lua (idle, after file-loaded)
+ --   RTX Features  ►   RTX VSR (toggle) / RTX HDR (toggle)
+---   Render Detail ►   High Detail / Medium Detail / Low Detail
++--   Render Detail ►   Presets / Debanding / Tone mapping / Chroma comparison
+ --   Subtitles     ►   Font size / color / shadow / ASS effects
+ --   PIP           ►   Enable / Exit / Toggle (labels show input.conf shortcuts)
+ --
+@@ -40,27 +40,26 @@ local PAD_Y_BASE     = 8
+ local FONT_SZ_BASE   = 24
+ local GAP_BASE       = 2
+ local PANEL_W_BASE   = 360
+-local ROOT_ITEM_COUNT = 5
+-local MIN_SCALE      = 0.85
++local MAX_ITEM_COUNT = 8
++local MIN_SCALE      = 0.40
+
+ local function layout_params()
+     local _, oh = osd_size()
+     local f = 1.0
+     if oh > 0 then
+-        -- Keep designed font/icon size until the window is shorter than a
+-        -- full root panel. Then scale down just enough to fit, with a floor.
+-        local full_h = PAD_Y_BASE * 2 + ROW_H_BASE * ROOT_ITEM_COUNT
++        -- Fit the longest submenu too, including in a small PIP window.
++        local full_h = PAD_Y_BASE * 2 + ROW_H_BASE * MAX_ITEM_COUNT
+         if oh < full_h then
+             f = math.max(MIN_SCALE, oh / full_h)
+         end
+     end
+     return {
+-        row_h   = math.max(30, math.floor(ROW_H_BASE * f + 0.5)),
+-        pad_x   = math.max(12, math.floor(PAD_X_BASE * f + 0.5)),
+-        pad_y   = math.max(6, math.floor(PAD_Y_BASE * f + 0.5)),
+-        font_sz = math.max(20, math.floor(FONT_SZ_BASE * f + 0.5)),
++        row_h   = math.max(16, math.floor(ROW_H_BASE * f)),
++        pad_x   = math.max(6, math.floor(PAD_X_BASE * f + 0.5)),
++        pad_y   = math.max(3, math.floor(PAD_Y_BASE * f)),
++        font_sz = math.max(10, math.floor(FONT_SZ_BASE * f + 0.5)),
+         gap     = math.max(2, math.floor(GAP_BASE * f + 0.5)),
+-        panel_w = math.max(280, math.floor(PANEL_W_BASE * f + 0.5)),
++        panel_w = math.max(180, math.floor(PANEL_W_BASE * f + 0.5)),
+     }
+ end
+
+@@ -89,16 +88,32 @@ local function rtx_toggle(key) rtx_set(key, not rtx_get(key)) end
+ -- Render detail state (persisted by remember-rtx.lua via user-data)
+ -- ============================================================
+
+--- mpv.conf loads profile=detail-high as the startup baseline, so High Detail
+--- is already in effect before any mode is restored. Only a switch to another
+--- mode applies a profile; a nil/"high" start therefore keeps command-line
+--- render options.
++-- Capture explicit startup values before a saved mode can apply a profile.
++-- The values are native so boolean false is preserved as well as strings.
++local startup_overrides = {}
++for _, profile in ipairs(mp.get_property_native("profile-list") or {}) do
++    if profile.name and profile.name:match("^detail%-") then
++        for _, option in ipairs(profile.options or {}) do
++            local name = option.key
++            if name and mp.get_property_native(
++                    "option-info/" .. name .. "/set-from-commandline") == true then
++                local value = mp.get_property_native(name)
++                if value ~= nil then startup_overrides[name] = value end
++            end
++        end
++    end
++end
++
++-- mpv.conf has already applied High. The initial observer notification can
++-- precede remember-rtx.lua, so wait for a valid mode before ending restoration.
+ local applied_detail_mode = "high"
++local restoring_detail = true
++local startup_override_active = next(startup_overrides) ~= nil
++local chroma_previous
++local spline_previous
+
+ local function normalize_detail_mode(mode)
+-    if mode == "low" or mode == "medium" then
+-        return mode
+-    end
++    if mode == "low" or mode == "medium" then return mode end
+     return "high"
+ end
+
+@@ -108,32 +123,121 @@ local function detail_mode_label(mode)
+     return "High Detail"
+ end
+
+-local function apply_detail_mode(mode)
++local function apply_detail_mode(mode, preserve_startup, force)
+     mode = normalize_detail_mode(mode)
+-    if applied_detail_mode == mode then
+-        return
+-    end
++    if applied_detail_mode == mode and not force then return true, nil, false end
++    local ok, err = mp.commandv("apply-profile", "detail-" .. mode)
++    if not ok then return false, err end
+     applied_detail_mode = mode
+-    mp.commandv("apply-profile", "detail-" .. mode)
++    chroma_previous = nil
++    if preserve_startup then
++        for name, value in pairs(startup_overrides) do
++            local restored, restore_err = mp.set_property_native(name, value)
++            if not restored then
++                msg.warn("Cannot restore startup " .. name .. ": " .. tostring(restore_err))
++            end
++        end
++    end
++    return true, nil, true
+ end
+
+-local function detail_get()
+-    return normalize_detail_mode(mp.get_property_native("user-data/detail/mode"))
+-end
++local function detail_get() return applied_detail_mode end
+
+ local function detail_set(mode)
+     mode = normalize_detail_mode(mode)
+-    -- Apply before publishing: observers of user-data/detail/mode (the VSR
+-    -- scaler softening in rtx-video-auto.lua) run in other script threads and
+-    -- must only see the new mode once the profile's scalers are in place.
+-    apply_detail_mode(mode)
+-    local ok, err = mp.set_property_native("user-data/detail/mode", mode)
++    -- Publish after application so RTX observers see the profile's scalers.
++    -- Selecting the current mode explicitly replaces preserved CLI settings.
++    local previous_mode = applied_detail_mode
++    local ok, err, applied = apply_detail_mode(mode, false, startup_override_active)
+     if not ok then
+-        msg.warn("Failed to set render detail mode: " .. tostring(err))
++        msg.warn("Failed to apply render detail mode: " .. tostring(err))
++        mp.osd_message("Render Detail switch failed")
++        return
++    end
++    restoring_detail = false
++    startup_override_active = false
++    local published, publish_err = mp.set_property_native("user-data/detail/mode", mode)
++    if not published then
++        msg.warn("Failed to save render detail mode: " .. tostring(publish_err))
++        mp.osd_message("Render Detail applied, but selection could not be saved")
++        return
++    end
++    -- A same-High reapply has no changed mode notification for RTX. Other
++    -- switches use that notification, avoiding a second softening reset.
++    if applied and mode == "high" and previous_mode == "high" then
++        mp.commandv("script-message-to", "rtx_video_auto", "detail-applied")
+     end
+     mp.osd_message("Render Detail: " .. detail_mode_label(mode))
+ end
+
++-- These controls are session-only comparisons. A detail switch resets its
++-- debanding and chroma options, while tone mapping stays independent.
++local function set_render_option(name, value)
++    local ok, err = mp.set_property_native(name, value)
++    if not ok then
++        msg.warn("Failed to set " .. name .. ": " .. tostring(err))
++        mp.osd_message("Render setting change failed")
++        return false
++    end
++    return true
++end
++
++local function toggle_deband()
++    local enabled = mp.get_property_native("deband") ~= true
++    if set_render_option("deband", enabled) then
++        mp.osd_message("Debanding: " .. (enabled and "on" or "off"))
++    end
++end
++
++local function toggle_spline()
++    local current = mp.get_property_native("tone-mapping")
++    if current == "spline" then
++        if set_render_option("tone-mapping", spline_previous or "bt.2446a") then
++            spline_previous = nil
++            mp.osd_message("Tone mapping restored")
++        end
++    elseif set_render_option("tone-mapping", "spline") then
++        spline_previous = current
++        mp.osd_message("Tone mapping: spline")
++    end
++end
++
++local function vsr_scaling_active()
++    for _, filter in ipairs(mp.get_property_native("vf") or {}) do
++        if filter.label == "rtxvideo" and type(filter.params) == "table"
++           and filter.params["scaling-mode"] == "nvidia" then
++            return true
++        end
++    end
++    return false
++end
++
++local function toggle_lanczos_chroma()
++    if chroma_previous then
++        -- Avoid restoring over an option another script or the user changed.
++        if mp.get_property_native("cscale") == "lanczos" then
++            if not set_render_option("cscale", chroma_previous.scale) then return end
++        end
++        if mp.get_property_number("cscale-antiring") == 0 then
++            if not set_render_option("cscale-antiring", chroma_previous.antiring) then return end
++        end
++        chroma_previous = nil
++        mp.osd_message("Chroma scaling restored")
++        return
++    end
++    local previous = {
++        scale = mp.get_property_native("cscale"),
++        antiring = mp.get_property_native("cscale-antiring"),
++    }
++    if not set_render_option("cscale", "lanczos") then return end
++    if not set_render_option("cscale-antiring", 0) then
++        set_render_option("cscale", previous.scale)
++        return
++    end
++    chroma_previous = previous
++    mp.osd_message("Chroma scaling: Lanczos")
++end
++
+ -- ============================================================
+ -- Subtitle size
+ -- ============================================================
+@@ -288,6 +392,14 @@ local DETAIL_MENU = {
+     { label = "Low Detail",
+       action  = function() detail_set("low") end,
+       checked = function() return detail_get() == "low" end },
++    { label = "Debanding", action = toggle_deband,
++      checked = function() return mp.get_property_native("deband") == true end },
++    { label = "Spline tone mapping", action = toggle_spline,
++      checked = function() return mp.get_property_native("tone-mapping") == "spline" end },
++    { label = "Lanczos chroma", action = toggle_lanczos_chroma,
++      checked = function() return chroma_previous ~= nil end,
++      disabled = function() return detail_get() ~= "high" or vsr_scaling_active() end,
++      disabled_hint = "requires High Detail with RTX VSR scaling inactive" },
+ }
+
+ local SUBTITLE_MENU = {
+@@ -604,12 +716,24 @@ mp.observe_property("osd-dimensions", "native", function()
+     relayout_open_menu()
+ end)
+
+--- Applies modes restored by remember-rtx.lua; a no-op for the High baseline
+--- and for the mode detail_set() already applied.
++-- A failed saved mode must be replaced with the mode actually applied.
+ mp.observe_property("user-data/detail/mode", "native", function(_, mode)
+-    apply_detail_mode(mode)
++    local ok, err = apply_detail_mode(mode, restoring_detail)
++    if not ok then
++        msg.warn("Failed to restore render detail mode: " .. tostring(err))
++        local restored, restore_err = mp.set_property_native(
++            "user-data/detail/mode", applied_detail_mode)
++        if not restored then
++            msg.warn("Failed to publish actual detail mode: " .. tostring(restore_err))
++        end
++        mp.osd_message("Saved Render Detail mode could not be applied")
++    end
++    if mode ~= nil then restoring_detail = false end
++    if active then redraw() end
+ end)
+
++mp.register_event("file-loaded", function() restoring_detail = false end)
++
+ mp.observe_property("user-data/playlist/sort-mode", "native", function(_, mode)
+     playlist_sort_state.mode = mode
+     if active then redraw() end
+diff --git a/scripts/rtx-video-auto.lua b/scripts/rtx-video-auto.lua
+index bba7d31..ab8cce9 100644
+--- a/scripts/rtx-video-auto.lua
++++ b/scripts/rtx-video-auto.lua
+@@ -8,9 +8,10 @@ local last_spec = ""
+
+ -- hdr_peak: nits; match "Peak brightness (nits)" in the NVIDIA App's RTX Video
+ -- HDR settings. d3d11vpp tags RTX HDR output as max-luma=1000 (its own guess),
+--- so with a lower NVIDIA peak gpu-next tone-maps the already-mapped image again
+--- (plus High Detail's contrast recovery). 0 keeps mpv's 1000-nit guess.
+--- Override: script-opts-append=rtx-video-auto-hdr_peak=<nits>
++-- this tag describes the conversion, independently of the display target.
++-- Matching peaks alone does not guarantee tone-mapping bypass, because source
++-- and target black levels can differ. 0 keeps mpv's 1000-nit guess.
++-- Override in script-opts/rtx-video-auto.conf with hdr_peak=<verified nits>.
+ local opts = {
+     hdr_peak = 850,
+ }
+@@ -80,7 +81,6 @@ local function filter_enabled_for_format(fmt)
+
+     fmt = string.lower(fmt)
+     local supported = {
+-        d3d11 = true,
+         nv12 = true,
+         p010 = true,
+         p010le = true,
+@@ -153,9 +153,14 @@ end
+ local function remove_filter()
+     for _, label in ipairs({ LUMA_LABEL, FILTER_LABEL }) do
+         if has_label(label) then
+-            mp.commandv("vf", "remove", label)
++            local ok, err = mp.commandv("vf", "remove", label)
++            if not ok then
++                mp.msg.warn("Could not remove " .. label .. ": " .. tostring(err))
++                return false
++            end
+         end
+     end
++    return true
+ end
+
+ -- Appended as its own vf command after @rtxvideo, never in the same list:
+@@ -174,23 +179,35 @@ local function append_luma_tag(spec)
+ end
+
+ local function set_filter(spec)
+-    vsr_scaling_active = string.find(spec, "scaling-mode=nvidia", 1, true) ~= nil
+-
+     if spec == last_spec then
+-        return
++        if spec == "" and not has_label(FILTER_LABEL) and not has_label(LUMA_LABEL) then
++            return
++        elseif spec ~= "" and has_label(FILTER_LABEL) then
++            return
++        end
+     end
+
+-    remove_filter()
++    if not remove_filter() then
++        return
++    end
+
++    -- Cache only a successfully installed filter. If append fails, a later
++    -- update may retry and no max-luma tag can reach unconverted SDR frames.
++    last_spec = ""
++    vsr_scaling_active = false
+     if spec ~= "" then
+-        mp.commandv("vf", "append", FILTER_LABEL .. ":d3d11vpp:" .. spec)
++        local ok, err = mp.commandv("vf", "append", FILTER_LABEL .. ":d3d11vpp:" .. spec)
++        if not ok then
++            mp.msg.warn("Could not enable RTX Video: " .. tostring(err))
++            return
++        end
++        last_spec = spec
++        vsr_scaling_active = string.find(spec, "scaling-mode=nvidia", 1, true) ~= nil
+         mp.msg.info("RTX Video enabled: " .. spec)
+         append_luma_tag(spec)
+     else
+         mp.msg.info("RTX Video disabled")
+     end
+-
+-    last_spec = spec
+ end
+
+ local function get_target_size()
+@@ -244,21 +261,18 @@ local function get_pixelformat()
+         or mp.get_property("current-tracks/video/format-name")
+ end
+
+--- skip_unknown: do not vf-remove when size/format are not ready yet
+--- (on_loaded / early video-reconfig). last_spec then stays so playlist-next
+--- with the same spec does not remove+append.
+-local function update_filter(skip_unknown)
++-- HDR requires decoded transfer and pixel format, while VSR additionally
++-- needs source and target dimensions. In particular an unknown transfer must
++-- never be interpreted as SDR during decoder or playlist transitions.
++local function update_filter()
+     local has_video = mp.get_property("current-tracks/video/id") ~= nil
+     local gamma = has_video and mp.get_property("video-params/gamma") or nil
+     publish_hdr_source(is_hdr_source(gamma))
+
+-    if mp.get_property("vo") ~= "gpu-next" or mp.get_property("gpu-api") ~= "d3d11" then
+-        set_filter("")
+-        sync_vsr_scaler_softening()
+-        return
+-    end
+-
+-    if not has_video then
++    local pixfmt = get_pixelformat()
++    if mp.get_property("vo") ~= "gpu-next" or mp.get_property("gpu-api") ~= "d3d11"
++        or not has_video or not gamma or gamma == "" or gamma == "unknown" or gamma == "auto"
++        or not filter_enabled_for_format(pixfmt) then
+         set_filter("")
+         sync_vsr_scaler_softening()
+         return
+@@ -266,75 +280,43 @@ local function update_filter(skip_unknown)
+
+     local video_w, video_h = get_source_size()
+     local target_w, target_h = get_target_size()
+-    local pixfmt = get_pixelformat()
+-
+-    if video_w <= 0 or video_h <= 0 or target_w <= 0 or target_h <= 0 then
+-        if not skip_unknown then
+-            set_filter("")
+-            sync_vsr_scaler_softening()
++    local scale = 1.0
++    if video_w > 0 and video_h > 0 and target_w > 0 and target_h > 0 then
++        -- Fit the unfiltered source into the window, accounting for rotation.
++        if mp.get_property_number("video-params/rotate", 0) % 180 == 90 then
++            video_w, video_h = video_h, video_w
+         end
+-        return
+-    end
+-
+-    if not pixfmt then
+-        if not skip_unknown then
+-            set_filter("")
+-            sync_vsr_scaler_softening()
++        scale = math.min(target_w / video_w, target_h / video_h)
++        if scale < VSR_MIN_SCALE then
++            scale = 1.0
+         end
+-        return
+-    end
+-
+-    if not filter_enabled_for_format(pixfmt) then
+-        if not skip_unknown then
+-            set_filter("")
+-            sync_vsr_scaler_softening()
++        if scale > 1.0 then
++            pip_vsr_scale_cache = scale
+         end
+-        return
+     end
+
+     local pip_on = mp.get_property_native("user-data/pip/active") == true
+-    -- Fit the unfiltered source into the window, accounting for rotation.
+-    if mp.get_property_number("video-params/rotate", 0) % 180 == 90 then
+-        video_w, video_h = video_h, video_w
+-    end
+-    local osd_scale = math.min(target_w / video_w, target_h / video_h)
+-    if osd_scale < VSR_MIN_SCALE then
+-        osd_scale = 1.0
+-    end
+-    if osd_scale > 1.0 then
+-        pip_vsr_scale_cache = osd_scale
+-    end
+-
+-    local scale = osd_scale
+     if pip_on and user_enabled("vsr") and scale <= 1.0
+        and pip_vsr_scale_cache and pip_vsr_scale_cache > 1.0 then
+         scale = pip_vsr_scale_cache
+     end
+
+     local parts = {}
+-
+     if scale > 1.0 and user_enabled("vsr") then
+         table.insert(parts, "scaling-mode=nvidia")
+         table.insert(parts, string.format("scale=%.6f", scale + VSR_SCALE_BIAS))
+     end
+-
+     if not is_hdr_source(gamma) and user_enabled("hdr") then
+         table.insert(parts, "nvidia-true-hdr=yes")
+     end
+
+-    if #parts == 0 then
+-        set_filter("")
+-        sync_vsr_scaler_softening()
+-        return
+-    end
+-
+     set_filter(table.concat(parts, ":"))
+     sync_vsr_scaler_softening()
+ end
+
+ local function update_later()
+     mp.add_timeout(0, function()
+-        update_filter(false)
++        update_filter()
+     end)
+ end
+
+@@ -345,7 +327,7 @@ local function flush_resize()
+     resize_timer = nil
+     if resize_pending then
+         resize_pending = false
+-        update_filter(false)
++        update_filter()
+     end
+ end
+
+@@ -361,7 +343,7 @@ local function update_after_resize()
+     resize_timer = mp.add_timeout(RESIZE_DEBOUNCE_SEC, flush_resize)
+ end
+
+--- Before reinit_video_chain / first vo_queue_frame. Do not defer().
++-- File-local decoder limits must be set before decoder initialization.
+ mp.add_hook("on_loaded", 50, function()
+     -- The larger D3D11 pool from a 32-frame backstep cache corrupts VP9 with
+     -- RTX HDR on this GPU. Set the file-local limit before decoder creation;
+@@ -373,17 +355,27 @@ mp.add_hook("on_loaded", 50, function()
+         mp.set_property_number("file-local-options/backstep-cache", 16)
+     end
+     pip_vsr_scale_cache = nil
+-    update_filter(true)
++    -- Previous-file filter options survive a playlist transition. Remove them
++    -- before decoding the next file, whose transfer and format are not known.
++    set_filter("")
++    sync_vsr_scaler_softening()
++    publish_hdr_source(false)
++end)
++
++-- The player holds the first decoded frame ahead of user filters while this
++-- hook runs. Do not defer this decision to a timer or video-reconfig event.
++mp.add_hook("on_video_params", 50, function()
++    update_filter()
+ end)
+
+ mp.register_event("file-loaded", function()
+     pip_vsr_scale_cache = nil
+ end)
+
+--- Params may appear here if on_loaded lacked pixelformat; apply now, not on a
+--- timeout-0 tick after decoder/VO init.
++-- Retain runtime updates and compatibility with players without the
++-- on_video_params hook. Older players may already have presented one frame.
+ mp.register_event("video-reconfig", function()
+-    update_filter(true)
++    update_filter()
+ end)
+
+ mp.observe_property("osd-dimensions", "native", function()
+@@ -416,3 +408,22 @@ end)
+ mp.observe_property("user-data/detail/mode", "native", function()
+     sync_vsr_scaler_softening()
+ end)
++
++-- A successful explicit profile application establishes new scaler defaults,
++-- including reselecting High while the mode property itself stays unchanged.
++mp.register_script_message("detail-applied", function()
++    if detail_mode() == "high" and vsr_scaling_active and softened_from then
++        -- A reconfiguration or mode observer may already have softened some
++        -- newly applied values before this message is delivered. Keep their
++        -- displaced defaults, and adopt only values still set by the profile.
++        for _, name in ipairs({ "scale", "cscale" }) do
++            local current = mp.get_property(name)
++            if current ~= VSR_SOFT_SCALER then
++                softened_from[name] = current
++            end
++        end
++    else
++        softened_from = nil
++    end
++    sync_vsr_scaler_softening()
++end)
+diff --git a/tests/quick-menu-rtx-hdr-regression.lua b/tests/quick-menu-rtx-hdr-regression.lua
+index 92d053d..901ceb3 100644
+--- a/tests/quick-menu-rtx-hdr-regression.lua
++++ b/tests/quick-menu-rtx-hdr-regression.lua
+@@ -281,6 +281,12 @@ local function fire_observer(h, name, value)
+     cb(name, value)
+ end
+
++-- Simulate a new file, then the held first decoded frame.
++local function load_video(h)
++    h.hooks["on_loaded"]()
++    h.hooks["on_video_params"]()
++end
++
+ local function ass_line(h, needle)
+     for line in (h.overlay.data .. "\n"):gmatch("(.-)\n") do
+         if line:find(needle, 1, true) then return line end
+@@ -418,6 +424,8 @@ dofile(RTX_AUTO_SCRIPT)
+
+ check(rh.hooks["on_loaded"] ~= nil,
+       "rtx-video-auto did not register the on_loaded hook")
++check(rh.hooks["on_video_params"] ~= nil,
++      "rtx-video-auto did not register the on_video_params hook")
+ check(rh.events["video-reconfig"] ~= nil,
+       "rtx-video-auto did not register the video-reconfig event")
+
+@@ -442,7 +450,7 @@ end
+ -- pq via the on_loaded hook.
+ rh.props["video-params/gamma"] = "pq"
+ rh.commands = {}
+-rh.hooks["on_loaded"]()
++load_video(rh)
+ check(rh.props["user-data/rtx/hdr-source"] == true,
+       "pq source did not publish hdr-source true")
+ check(not has_true_hdr(rh),
+@@ -534,7 +542,7 @@ check(options_reads[#options_reads] == "rtx-video-auto",
+       .. "' instead of 'rtx-video-auto'")
+
+ -- 2. SDR + RTX HDR: @rtxvideo first, then the default tag as its own command.
+-ch.hooks["on_loaded"]()
++load_video(ch)
+ local log = vf_log(ch)
+ local rtx_i = index_of(log, is_rtx_append)
+ local luma_i = index_of(log, function(item) return item == "append " .. LUMA_DEFAULT end)
+@@ -589,13 +597,13 @@ check(vf_labels(ch) == "rtxvideo",
+
+ -- 6. hdr_peak override is used verbatim; hdr_peak=0 disables the tag.
+ local oh = new_rtx_harness({ hdr_peak = 700 })
+-oh.hooks["on_loaded"]()
++load_video(oh)
+ check(index_of(vf_log(oh), function(item)
+           return item == "append @rtxluma:format=max-luma=700" end) ~= nil,
+       "hdr_peak=700 did not produce max-luma=700")
+
+ local zh = new_rtx_harness({ hdr_peak = 0 })
+-zh.hooks["on_loaded"]()
++load_video(zh)
+ log = vf_log(zh)
+ check(index_of(log, is_rtx_append) ~= nil
+       and log[index_of(log, is_rtx_append)]:find("nvidia-true-hdr=yes", 1, true) ~= nil,
+@@ -611,7 +619,7 @@ fh.fail_command = function(args)
+         and tostring(args[3]):find("@rtxluma:", 1, true) ~= nil
+ end
+ local warn_mark = #msg_warnings
+-fh.hooks["on_loaded"]()
++load_video(fh)
+ log = vf_log(fh)
+ check(vf_labels(fh) == "rtxvideo",
+       "rejected tag: vf is [" .. vf_labels(fh) .. "], expected [rtxvideo] (RTX must keep running)")
+@@ -639,7 +647,7 @@ for _, case in ipairs({
+     h.props["current-tracks/video/codec"] = case[1]
+     h.props["hwdec"] = case[2]
+     h.props["backstep-cache"] = case[3]
+-    h.hooks["on_loaded"]()
++    load_video(h)
+     local name = table.concat({case[1], case[2], case[3]}, "/")
+     check(h.props["file-local-options/backstep-cache"] == case[4],
+           name .. ": unexpected file-local cache limit")
+@@ -648,6 +656,131 @@ for _, case in ipairs({
+     check(has_true_hdr(h), name .. ": workaround disabled RTX HDR")
+ end
+
++-- ============================================================
++-- Section D: first decoded frame, playlist boundaries and failure recovery.
++-- ============================================================
++
++-- The startup hook only removes previous-file filters. The decoded-frame hook
++-- then installs conversion, even when VO sizing has not appeared yet.
++local first = new_rtx_harness(nil)
++first.props["osd-dimensions"] = nil
++first.props["display-width"] = nil
++first.props["display-height"] = nil
++first.hooks["on_loaded"]()
++check(#vf_appends(first) == 0, "on_loaded guessed conversion before decoded parameters")
++first.hooks["on_video_params"]()
++check(vf_labels(first) == "rtxvideo,rtxluma",
++      "first decoded SDR frame without target dimensions did not enable RTX HDR")
++local first_spec = vf_appends(first)[1] or ""
++check(first_spec == "nvidia-true-hdr=yes", "HDR without dimensions unexpectedly enabled VSR")
++
++-- A gamma or hardware format that has not been decoded is insufficient to
++-- classify SDR. In particular d3d11 alone says nothing about its subformat.
++for _, case in ipairs({
++    { nil, "nv12" }, { "unknown", "nv12" }, { "auto", "nv12" },
++    { "bt.1886", "d3d11" },
++}) do
++    local h = new_rtx_harness(nil)
++    h.props["video-params/gamma"] = case[1]
++    h.props["video-params/hw-pixelformat"] = case[2]
++    h.hooks["on_video_params"]()
++    check(vf_labels(h) == "", "unknown transfer or subtype enabled conversion")
++end
++
++-- Playlist transitions must drop both the old VPP and its tag before the next
++-- decoder is ready. Native HDR keeps its metadata and can still use VSR.
++local mixed = new_rtx_harness(nil)
++load_video(mixed)
++for _, gamma in ipairs({ "pq", "hlg", "bt.1886" }) do
++    mixed.hooks["on_loaded"]()
++    check(vf_labels(mixed) == "", "playlist boundary retained previous-file filters")
++    mixed.props["video-params/gamma"] = gamma
++    mixed.hooks["on_video_params"]()
++    local expected = gamma == "bt.1886" and "rtxvideo,rtxluma" or "rtxvideo"
++    check(vf_labels(mixed) == expected, "playlist " .. gamma .. " installed wrong labels")
++    check(mixed.props["user-data/rtx/hdr-source"] == (gamma ~= "bt.1886"),
++          "playlist " .. gamma .. " published wrong source classification")
++end
++mixed.props["video-params/hw-pixelformat"] = "yuv444p"
++mixed.events["video-reconfig"]()
++check(vf_labels(mixed) == "", "known unsupported format retained previous SDR filter/tag")
++mixed.props["video-params/hw-pixelformat"] = "nv12"
++mixed.props["video-params/gamma"] = nil
++mixed.hooks["on_video_params"]()
++check(vf_labels(mixed) == "", "unknown next-file transfer enabled HDR")
++
++-- A rejected VPP append cannot install a tag or soften scalers and must be
++-- retried once the failure is resolved. Rejected tag coverage remains above.
++local rejected = new_rtx_harness(nil)
++rejected.props["scale"] = "ewa_lanczos4sharpest"
++rejected.props["cscale"] = "ewa_lanczos4sharpest"
++rejected.fail_command = function(args)
++    return args[1] == "vf" and args[2] == "append"
++        and tostring(args[3]):find("@rtxvideo:", 1, true) ~= nil
++end
++rejected.hooks["on_video_params"]()
++check(vf_labels(rejected) == "", "rejected VPP left a max-luma tag")
++check(rejected.props["scale"] == "ewa_lanczos4sharpest",
++      "rejected VPP still softened the scaler")
++check(index_of(vf_log(rejected), function(item)
++          return item:find("@rtxluma:", 1, true) ~= nil end) == nil,
++      "rejected VPP still attempted to append a max-luma tag")
++rejected.fail_command = nil
++rejected.hooks["on_video_params"]()
++check(vf_labels(rejected) == "rtxvideo,rtxluma", "failed VPP append was cached as success")
++
++-- Do not tear down VPP after removal of its downstream tag fails. A later
++-- successful update must finish the removal instead of caching the new spec.
++rejected.props["user-data/rtx/hdr-enabled"] = false
++rejected.fail_command = function(args)
++    return args[1] == "vf" and args[2] == "remove" and args[3] == "@rtxluma"
++end
++rejected.events["video-reconfig"]()
++check(vf_labels(rejected) == "rtxvideo,rtxluma", "failed tag removal tore down VPP")
++rejected.fail_command = nil
++rejected.events["video-reconfig"]()
++check(vf_labels(rejected) == "rtxvideo", "failed removal cached an unapplied VSR-only spec")
++
++-- A deliberate profile reapplication replaces the baseline displaced by
++-- VSR. It must soften the newly applied values and restore those values when
++-- scaling ends, including an explicitly selected Lanczos chroma comparison.
++local reapplied = new_rtx_harness(nil)
++reapplied.props["scale"] = "mitchell"
++reapplied.props["cscale"] = "bicubic"
++reapplied.hooks["on_video_params"]()
++check(reapplied.props["scale"] == "ewa_lanczos", "VSR did not soften initial luma scaler")
++check(reapplied.props["cscale"] == "ewa_lanczos", "VSR did not soften initial chroma scaler")
++reapplied.props["scale"] = "ewa_lanczos4sharpest"
++reapplied.props["cscale"] = "lanczos"
++reapplied.messages["detail-applied"]()
++check(reapplied.props["scale"] == "ewa_lanczos", "same High reapplication was not softened")
++check(reapplied.props["cscale"] == "ewa_lanczos", "reapplied chroma baseline was not softened")
++reapplied.props["user-data/rtx/vsr-enabled"] = false
++reapplied.events["video-reconfig"]()
++check(reapplied.props["scale"] == "ewa_lanczos4sharpest", "VSR restored stale CLI luma scaler")
++check(reapplied.props["cscale"] == "lanczos", "VSR lost the chosen chroma comparison")
++
++-- Delivery after an observer already softened the profile, and duplicate
++-- delivery, must retain the original sharp values rather than capture the
++-- softened values as the next restoration target.
++local raced = new_rtx_harness(nil)
++raced.props["user-data/detail/mode"] = "medium"
++raced.props["scale"] = "lanczos"
++raced.props["cscale"] = "lanczos"
++raced.hooks["on_video_params"]()
++raced.props["scale"] = "ewa_lanczos4sharpest"
++raced.props["cscale"] = "ewa_lanczos4sharpest"
++raced.props["user-data/detail/mode"] = "high"
++raced.observers["user-data/detail/mode"]()
++raced.messages["detail-applied"]()
++raced.messages["detail-applied"]()
++raced.props["user-data/rtx/vsr-enabled"] = false
++raced.events["video-reconfig"]()
++check(raced.props["scale"] == "ewa_lanczos4sharpest",
++      "queued detail signal lost the luma baseline after observer softening")
++check(raced.props["cscale"] == "ewa_lanczos4sharpest",
++      "duplicate detail signal lost the chroma baseline")
++
+ -- ============================================================
+
+ if failures == 0 then
+diff --git a/tests/render-detail-regression.lua b/tests/render-detail-regression.lua
+index be47dd3..32c7b40 100644
+--- a/tests/render-detail-regression.lua
++++ b/tests/render-detail-regression.lua
+@@ -36,6 +36,7 @@ end
+ -- assdraw / msg stubs
+ -- ============================================================
+
++local draw_rects = {}
+ local assdraw = {
+     ass_new = function()
+         local ass = { text = "" }
+@@ -46,7 +47,9 @@ local assdraw = {
+         function ass:draw_start() self.text = self.text .. "{\\p4}" end
+         function ass:draw_end() self.text = self.text .. "{\\p0}" end
+         function ass:draw_stop() self.text = self.text .. "{\\p0}" end
+-        function ass:rect_cw() end
++        function ass:rect_cw(x1, y1, x2, y2)
++            draw_rects[#draw_rects + 1] = {x1, y1, x2, y2}
++        end
+         return ass
+     end,
+ }
+@@ -87,6 +90,7 @@ local function new_harness()
+     local mp = {}
+
+     local function write(name, value)
++        if h.fail_writes and h.fail_writes[name] then return nil, "write rejected" end
+         h.props[name] = value
+         h.log[#h.log + 1] = { kind = "write", name = name, value = value }
+         return true, nil
+@@ -166,7 +170,28 @@ local function new_harness()
+     end
+
+     function mp.commandv(...)
+-        h.log[#h.log + 1] = { kind = "command", args = { ... } }
++        local args = { ... }
++        h.log[#h.log + 1] = { kind = "command", args = args }
++        if args[1] == "apply-profile" then
++            if h.fail_profiles and h.fail_profiles[args[2]] then
++                return nil, "profile does not exist"
++            end
++            for name, value in pairs((h.profile_values or {})[args[2]] or {}) do
++                h.props[name] = value
++            end
++        elseif args[1] == "vf" then
++            local vf = h.props.vf or {}
++            if args[2] == "append" then
++                vf[#vf + 1] = { label = tostring(args[3]):match("^@([^:]+):") }
++            elseif args[2] == "remove" then
++                for i = #vf, 1, -1 do
++                    if vf[i].label == tostring(args[3]):gsub("^@", "") then
++                        table.remove(vf, i)
++                    end
++                end
++            end
++            h.props.vf = vf
++        end
+         return true
+     end
+
+@@ -349,6 +374,186 @@ click_detail(qh, "high")
+ check(#profile_applies(qh, mark) == 0,
+       "re-selecting the active High Detail re-applied the profile")
+
++-- Explicit startup values survive a saved mode, including boolean false.
++local function menu_harness(cli, restored)
++    local h = new_harness()
++    h.props["osd-width"], h.props["osd-height"] = 1920, 1080
++    h.props["profile-list"] = {{ name = "detail-high", options = {
++        {key = "scale"}, {key = "dither"}, {key = "correct-downscaling"},
++        {key = "cscale"}, {key = "deband"},
++    }}}
++    h.profile_values = {
++        ["detail-high"] = {scale = "ewa_lanczos4sharpest", cscale = "ewa_lanczos4sharpest",
++            dither = "fruit", deband = true, ["correct-downscaling"] = true,
++            ["cscale-antiring"] = 0.8},
++        ["detail-medium"] = {scale = "lanczos", cscale = "lanczos", dither = "fruit",
++            deband = false, ["correct-downscaling"] = true, ["cscale-antiring"] = 0},
++        ["detail-low"] = {scale = "bilinear", cscale = "bilinear", dither = "fruit",
++            deband = false, ["correct-downscaling"] = false, ["cscale-antiring"] = 0},
++    }
++    for name, value in pairs(h.profile_values["detail-high"]) do h.props[name] = value end
++    h.props["tone-mapping"] = "mobius"
++    for name, value in pairs(cli or {}) do
++        h.props[name] = value
++        h.props["option-info/" .. name .. "/set-from-commandline"] = true
++    end
++    install_mock(h.mp)
++    dofile(QUICK_MENU_SCRIPT)
++    if restored then fire_observer(h, "user-data/detail/mode", restored) end
++    return h
++end
++
++local function open_detail(h)
++    set_mouse(h, 100, 100)
++    h.messages["open"]()
++    set_mouse(h, 110, 208)
++end
++
++local ch = menu_harness({scale = "mitchell", dither = "ordered",
++                         ["correct-downscaling"] = false}, "medium")
++check(ch.props.scale == "mitchell" and ch.props.dither == "ordered"
++      and ch.props["correct-downscaling"] == false,
++      "saved Medium overwrote explicit CLI settings or boolean false")
++check(ch.props.cscale == "lanczos", "saved Medium did not apply other profile options")
++open_detail(ch)
++click_detail(ch, "medium")
++check(ch.props.scale == "lanczos" and ch.props.dither == "fruit"
++      and ch.props["correct-downscaling"] == true,
++      "deliberate current-mode click did not replace preserved CLI settings")
++mark = #ch.log
++click_detail(ch, "medium")
++check(#profile_applies(ch, mark) == 0, "redundant detail click re-applied the profile")
++
++-- A forced same-High click refreshes RTX's displaced scaler baseline once.
++local hh = menu_harness({scale = "mitchell"}, "high")
++open_detail(hh)
++click_detail(hh, "high")
++local function detail_messages(h)
++    local count = 0
++    for _, entry in ipairs(h.log) do
++        if entry.kind == "command" and entry.args[1] == "script-message-to"
++           and entry.args[2] == "rtx_video_auto" and entry.args[3] == "detail-applied" then
++            count = count + 1
++        end
++    end
++    return count
++end
++check(detail_messages(hh) == 1, "forced same-High did not refresh RTX scaler baseline")
++click_detail(hh, "high")
++check(detail_messages(hh) == 1, "redundant High click reset RTX scaler baseline")
++click_detail(hh, "medium")
++click_detail(hh, "high")
++check(detail_messages(hh) == 1, "changed mode sent duplicate RTX softening reset")
++
++-- A missing profile leaves the actual mode/cache unchanged and cannot claim success.
++install_mock(ch.mp)
++ch.fail_profiles = {["detail-low"] = true}
++mark = #ch.log
++local osd_mark = #ch.osd
++click_detail(ch, "low")
++check(writes_to(ch, "user-data/detail/mode", mark) == 0,
++      "failed menu switch published its requested mode")
++check(ch.props["user-data/detail/mode"] == "medium" and ch.props.scale == "lanczos",
++      "failed menu switch changed the actual mode")
++check(#ch.osd == osd_mark + 1 and ch.osd[#ch.osd] == "Render Detail switch failed",
++      "failed menu switch displayed a success message")
++
++local fh = menu_harness()
++fh.fail_profiles = {["detail-medium"] = true}
++fire_observer(fh, "user-data/detail/mode", "medium")
++check(fh.props["user-data/detail/mode"] == "high",
++      "failed saved mode was not replaced with actual High")
++mark = #fh.log
++fire_observer(fh, "user-data/detail/mode", "high")
++check(#profile_applies(fh, mark) == 0, "failed-restore correction looped")
++open_detail(fh)
++fh.fail_writes = {["user-data/detail/mode"] = true}
++click_detail(fh, "low")
++check(fh.osd[#fh.osd] == "Render Detail applied, but selection could not be saved",
++      "failed mode publication displayed normal success")
++local actual_low_line = ass_line(fh, "Low Detail")
++check(actual_low_line and actual_low_line:find("\xE2\x9C\x93", 1, true),
++      "publication failure left the menu cache showing the old mode")
++
++-- Session comparison controls affect the actual renderer options only.
++local th = menu_harness()
++open_detail(th)
++local function click_render_row(h, row)
++    set_mouse(h, 500, 208 + (row - 1) * 40)
++    h.bindings["quick-menu-click"]()
++end
++mark = #th.log
++click_render_row(th, 4)
++check(th.props.deband == false, "Debanding menu row did not disable High debanding")
++click_render_row(th, 4)
++check(th.props.deband == true, "Debanding menu row did not enable debanding")
++click_render_row(th, 5)
++check(th.props["tone-mapping"] == "spline", "Spline comparison did not select spline")
++click_render_row(th, 5)
++check(th.props["tone-mapping"] == "mobius", "Spline comparison did not restore prior curve")
++click_render_row(th, 6)
++check(th.props.cscale == "lanczos" and th.props["cscale-antiring"] == 0,
++      "Lanczos chroma did not change both options")
++th.props.cscale = "spline36"
++click_render_row(th, 6)
++check(th.props.cscale == "spline36" and th.props["cscale-antiring"] == 0.8,
++      "Lanczos restore overwrote an external scaler or left its antiring behind")
++check(writes_to(th, "user-data/detail/mode", mark) == 0
++      and writes_to(th, "user-data/rtx/hdr-enabled", mark) == 0
++      and writes_to(th, "user-data/rtx/vsr-enabled", mark) == 0,
++      "session comparison controls published persisted detail or RTX state")
++-- RTX owns scaler softening while VSR is active. Keep the comparison state
++-- until it stops, then allow restoring the captured High options.
++click_render_row(th, 6)
++th.props.vf = {{label = "rtxvideo", params = {["scaling-mode"] = "nvidia"}}}
++th.props.cscale = "ewa_lanczos"
++mark = #th.log
++click_render_row(th, 6)
++check(writes_to(th, "cscale", mark) == 0,
++      "Lanczos comparison changed a scaler while RTX VSR owned softening")
++th.props.vf = {}
++th.props.cscale = "lanczos"
++click_render_row(th, 6)
++check(th.props.cscale == "spline36" and th.props["cscale-antiring"] == 0.8,
++      "Lanczos comparison lost captured values across VSR start and stop")
++click_detail(th, "low")
++check(th.props.deband == false, "switching profiles did not restore preset debanding")
++mark = #th.log
++click_render_row(th, 6)
++check(writes_to(th, "cscale", mark) == 0,
++      "Lanczos chroma row was enabled outside High Detail")
++
++-- The longest submenu and the new detail controls remain within PIP bounds.
++for _, height in ipairs({144, 180, 216}) do
++    local ph = menu_harness()
++    ph.props["osd-width"], ph.props["osd-height"] = 320, height
++    local f = math.max(0.4, height / 336)
++    local row, pad = math.max(16, math.floor(40 * f)), math.max(3, math.floor(8 * f))
++    set_mouse(ph, 0, 0)
++    ph.messages["open"]()
++    draw_rects = {}
++    set_mouse(ph, 10, pad + 2.5 * row)
++    check(ass_line(ph, "Lanczos chroma") ~= nil,
++          "PIP detail submenu omitted comparison controls at " .. height)
++    for _, rect in ipairs(draw_rects) do
++        check(rect[1] >= 0 and rect[2] >= 0 and rect[3] <= 320 and rect[4] <= height,
++              "detail menu exceeded PIP canvas at " .. height)
++    end
++    -- Move back to the root, then open the eight-row Subtitles submenu.
++    set_mouse(ph, 250, 0)
++    ph.bindings["quick-menu-cancel"]()
++    set_mouse(ph, 0, 0)
++    ph.messages["open"]()
++    draw_rects = {}
++    set_mouse(ph, 10, pad + 3.5 * row)
++    check(ass_line(ph, "Special FX: Default") ~= nil,
++          "PIP subtitles submenu did not include its last row at " .. height)
++    for _, rect in ipairs(draw_rects) do
++        check(rect[2] >= 0 and rect[4] <= height,
++              "subtitles menu exceeded PIP canvas at " .. height)
++    end
++end
++
+ -- ============================================================
+ -- Section B: rtx-video-auto.lua VSR scale and scaler softening
+ -- ============================================================
+@@ -397,7 +602,13 @@ local function load_video(h, vw, vh, tw, th)
+     h.props["video-params/dh"] = vh
+     h.props["osd-dimensions"] = { w = tw, h = th, ml = 0, mr = 0, mt = 0, mb = 0 }
+     local from = #h.log
+-    h.hooks["on_loaded"]()
++    if not h.video_loaded then
++        h.hooks["on_loaded"]()
++        h.hooks["on_video_params"]()
++        h.video_loaded = true
++    else
++        h.events["video-reconfig"]()
++    end
+     return vf_specs(h, from)
+ end
+
+@@ -598,6 +809,7 @@ else
+           and tonumber(baseline["cscale-antiring"]) == 0.8,
+           "High Detail antiring does not match the preset's 0.8")
+     check(baseline["dither-depth"] == "auto", "High Detail dither-depth is not auto")
++    check(baseline["dither"] == "fruit", "High Detail does not use fruit dithering")
+
+     local profiles = real_mp.get_property_native("profile-list") or {}
+     for _, profile in ipairs(profiles) do
+@@ -615,6 +827,8 @@ else
+                             "high", "medium", "low" }) do
+         real_mp.commandv("apply-profile", "detail-" .. mode)
+         local snap = snapshot()
++        check(snap.dither == "fruit" and snap["dither-depth"] == "auto",
++              "detail-" .. mode .. " does not preserve automatic fruit dithering")
+         if seen[mode] then
+             local ok, name = same(seen[mode], snap)
+             check(ok, "detail-" .. mode .. " is path-dependent (" .. tostring(name) .. ")")

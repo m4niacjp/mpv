@@ -319,6 +319,21 @@ with:
 git apply --reverse --check C:\Users\andre\Projects\mpv\TOOLS\roaming\playlist-length-prefetch.patch
 ```
 
+The [Render Detail update](../TOOLS/roaming/render-detail.patch) follows the
+two patches above. It preserves the Roaming profile changes, Quick Menu
+controls, RTX first-frame handling, documentation and Lua tests. Apply it
+from the matching Roaming directory after backing up the affected files.
+Use the player with [`on_video_params`](man/input.rst) for first-frame
+filter selection. To check an updated installation, run in Roaming
+
+```powershell
+git apply --reverse --check C:\Users\andre\Projects\mpv\TOOLS\roaming\render-detail.patch
+```
+
+The older patches share some of these lines. Check them against the
+corresponding earlier configuration when their reverse checks no longer
+match the updated files.
+
 ### Roaming workstream
 
 Treat that tree as a second workstream, not as incidental configuration. It
