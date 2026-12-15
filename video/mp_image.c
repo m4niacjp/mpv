@@ -551,6 +551,7 @@ void mp_image_copy_attributes(struct mp_image *dst, struct mp_image *src)
 
     dst->pict_type = src->pict_type;
     dst->fields = src->fields;
+    dst->allow_stall_recovery = src->allow_stall_recovery;
     dst->pts = src->pts;
     dst->dts = src->dts;
     dst->pkt_duration = src->pkt_duration;

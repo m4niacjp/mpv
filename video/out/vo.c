@@ -39,6 +39,7 @@
 #include "vo.h"
 #include "aspect.h"
 #include "dr_helper.h"
+#include "frame_recovery.h"
 #include "input/input.h"
 #include "options/m_config.h"
 #include "common/msg.h"
@@ -202,6 +203,7 @@ struct vo_internal {
     int64_t last_due;               // vsync the last presented timed frame was due on, 0 if none
     double round_edge;              // phase between two vsyncs past which a frame goes on the later one
     struct timed_lateness late;
+    struct vo_frame_recovery recovery;
     double shown_at_once;           // share of the recent frames the display showed right when presented
     enum vo_refresh_kind refresh_kind; // the backend's word on the display, from the last flip
     bool follows;                   // the display shows presents immediately, logged when it changes
@@ -641,6 +643,7 @@ static void update_display_fps(struct vo *vo)
         in->nominal_vsync_interval =  display_fps > 0 ? 1e9 / display_fps : 0;
         in->vsync_interval = MPMAX(in->nominal_vsync_interval, 1);
         in->vsync_grid = 0;
+        in->recovery = (struct vo_frame_recovery){0};
         in->shown_at_once = 0;
         in->display_fps = display_fps;
 
@@ -810,6 +813,7 @@ static void forget_frames(struct vo *vo)
     in->delayed_count = 0;
     set_presentation_delay(vo, INT64_MIN);
     in->last_due = 0;
+    in->recovery = (struct vo_frame_recovery){0};
     restart_lateness(in);
     in->late.drop = false;
     in->late.drop_flip = 0;
@@ -1253,6 +1257,29 @@ static bool render_frame(struct vo *vo)
         due = in->vsync_grid + (int64_t)(in->vsync_interval * (below + up));
         target = due - (int64_t)(in->vsync_interval * (1 + in->late.lead) / 2);
     }
+    // The first combined RTX operation can block the shared D3D11 context
+    // mid-playback, e.g. when another player releases it. Assign the queued
+    // frames to spare refreshes, retaining the original PTS for A/V feedback.
+    int64_t recovery_duration = frame->display_synced
+        ? (int64_t)MP_TIME_S_TO_NS(frame->ideal_frame_duration) : duration;
+    bool can_recover = frame->current && frame->current->allow_stall_recovery &&
+        frame->can_drop && !frame->still && !in->paused && in->hasframe_rendered &&
+        !(vo->driver->caps & VO_CAP_FRAMEDROP) && (frame->display_synced || due || follows) &&
+        vo_recovery_supported(recovery_duration, in->vsync_interval);
+    if (!can_recover || in->expecting_vsync != frame->display_synced)
+        in->recovery = (struct vo_frame_recovery){0};
+    int64_t delay = frame->display_synced ? 0 :
+        vo_recovery_delay(&in->recovery, now, target, duration, in->vsync_interval);
+    if (delay) {
+        if (due)
+            due += delay;
+        target += delay;
+        end_time += delay;
+        // The retained frame's display interval is also used when draining.
+        in->current_frame->pts += delay;
+        frame->pts += delay;
+    }
+
     // The frame rate counts as matched to the refresh rate when a frame that
     // waits a vsync behind another does not catch up within a second. A
     // frame due on a vsync that already got one can only be shown on the
@@ -1395,6 +1422,17 @@ static bool render_frame(struct vo *vo)
 
         in->refresh_kind = have_feedback ? vsync.refresh_kind : VO_REFRESH_UNKNOWN;
         record_present(in, (struct present_record){present_time, pts, due});
+        // Display-synced draws normally submit immediately. Exclude the
+        // intentional wait for the first frame on switching sync modes.
+        int64_t expected = display_synced ? now : pts;
+        if (can_recover && !delay && !sync_target && !in->paused &&
+            in->hasframe_rendered && !in->dropped_frame &&
+            vo_recovery_start(&in->recovery, now, expected, recovery_duration, present_time))
+        {
+            MP_VERBOSE(vo, "Recovering from a %.1f ms render stall on spare refreshes\n",
+                       MP_TIME_NS_TO_MS(present_time - now));
+            restart_lateness(in);
+        }
         // The flip the backend reports as displayed, if it measured the time
         // and the flip is one of the last.
         int64_t shown_flip = in->flips - 1 - vsync.displayed_age;
@@ -1624,6 +1662,7 @@ void vo_set_paused(struct vo *vo, bool paused)
     mp_mutex_lock(&in->lock);
     if (in->paused != paused) {
         in->paused = paused;
+        in->recovery = (struct vo_frame_recovery){0};
         if (in->paused && in->dropped_frame) {
             in->request_redraw = true;
             wakeup_core(vo);
@@ -1795,13 +1834,16 @@ double vo_get_estimated_vsync_jitter(struct vo *vo)
 // This can only be called while no new frame is queued (after
 // vo_is_ready_for_frame). Returns NAN for non-display synced frames, or if
 // there is no display timing, e.g. right after a pause or a missed deadline.
-double vo_get_delay(struct vo *vo)
+// Also report whether display sync can use repeats to recover a render stall.
+double vo_get_delay(struct vo *vo, bool *recovering)
 {
     struct vo_internal *in = vo->in;
     mp_mutex_lock(&in->lock);
     int64_t res = get_display_synced_frame_end(vo);
+    int64_t now = mp_time_ns();
+    *recovering = in->expecting_vsync && now < in->recovery.until;
     mp_mutex_unlock(&in->lock);
-    return res ? MP_TIME_NS_TO_S(res - mp_time_ns()) : NAN;
+    return res ? MP_TIME_NS_TO_S(res - now) : NAN;
 }
 
 double vo_get_presentation_delay(struct vo *vo)

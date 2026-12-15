@@ -106,6 +106,18 @@ gl_video = executable('gl-video', 'gl_video.c', objects: gl_video_objects,
                       link_with: [img_utils, test_utils])
 test('gl-video', gl_video)
 
+frame_recovery = executable('frame-recovery', 'frame_recovery.c',
+                            include_directories: incdir, link_with: test_utils)
+test('frame-recovery', frame_recovery)
+
+if features['d3d-hwaccel']
+    vpp_async = executable('d3d11vpp-async', 'd3d11vpp_async.c',
+                           objects: libmpv.extract_all_objects(recursive: true),
+                           dependencies: dependencies,
+                           include_directories: [incdir, incdir_public])
+    test('d3d11vpp-async', vpp_async)
+endif
+
 # Internal lifecycle/snapshot test; reuse the already-built player objects.
 render_warmup = executable('render-warmup', 'render_warmup.c',
                            objects: libmpv.extract_all_objects(recursive: true),

@@ -780,6 +780,31 @@ Available mpv-only filters are:
         This only converts SDR to HDR, so it is ignored when the source is
         already HDR.
 
+    ``nvidia-async``
+        When both ``scaling-mode=nvidia`` and ``nvidia-true-hdr=yes`` are
+        requested without deinterlacing, process frames ahead on a separate
+        D3D11 device on the same GPU (default: yes). This lets the player
+        present buffered frames while the driver starts RTX processing,
+        for example when another player releases it.
+
+        This uses extra GPU copies and video memory. The output queue holds
+        up to 12 frames, targeting at most 180 ms or 192 MiB of packed
+        10-bit RGB data, with a minimum capacity of one frame. Shared
+        textures and driver allocations use additional memory. Use
+        ``nvidia-async=no`` to keep processing on the video output device.
+        mpv also uses that device if isolation or texture sharing fails.
+
+        Delays can still be visible before the queue fills, after a seek,
+        or when processing takes longer than the buffered video. With VO
+        frame dropping enabled and roughly two or more display refreshes
+        per video frame, mpv can show queued frames at an accelerated cadence
+        for up to 200 ms after an isolated stall. Display-sync modes that
+        correct video timing can show each frame for fewer refreshes.
+        If a correction for up to 40 ms of video lag would skip an entire
+        frame, these modes can instead shorten its repeats, keeping at
+        least half of its refreshes. Video may briefly lag audio while it
+        catches up. Larger delays outside recovery use normal frame dropping.
+
 ``amf_frc``
     AMD Frame Rate Conversion filter. Requires AMD hardware and drivers
     supporting AMF FRC.

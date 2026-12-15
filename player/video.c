@@ -41,6 +41,7 @@
 #include "video/hwdec.h"
 #include "filters/f_decoder_wrapper.h"
 #include "filters/f_enhancement_pair.h"
+#include "video/out/frame_recovery.h"
 #include "video/out/vo.h"
 
 #include "core.h"
@@ -1040,7 +1041,9 @@ static void handle_display_sync_frame(struct MPContext *mpctx,
     // Estimate the video position, so we can calculate a good A/V difference
     // value below. This is used to estimate A/V drift. The first display
     // synced frame is shown at its target time, time_frame from now.
-    double time_left = sync_start ? MPMAX(mpctx->time_frame, 0) : vo_get_delay(vo);
+    bool recovering = false;
+    double time_left = sync_start ? MPMAX(mpctx->time_frame, 0)
+                                  : vo_get_delay(vo, &recovering);
 
     // Intended number of additional display frames to drop (<0) or repeat (>0)
     int drop_repeat = 0;
@@ -1050,7 +1053,14 @@ static void handle_display_sync_frame(struct MPContext *mpctx,
     // display timing the difference is stale, and only a shown frame brings
     // the timing back.
     av_diff /= opts->playback_speed;
-    if (drop && !isnan(time_left) && fabs(av_diff) >= 0.020 &&
+    // Finish catching up before restoring the usual jitter tolerance.
+    // Otherwise one more late vsync can push the residual lag back over
+    // the threshold, dropping a whole frame just after recovery ends.
+    bool can_recover = frame->current && frame->current->allow_stall_recovery &&
+                       vo_recovery_supported(frame_duration * 1e9, vsync * 1e9);
+    recovering = recovering && av_diff > 0 && can_recover;
+    double tolerance = recovering ? MPMIN(0.020, frame_duration / 2) : 0.020;
+    if (drop && !isnan(time_left) && fabs(av_diff) >= tolerance &&
         fabs(av_diff) / vsync >= 1)
         drop_repeat = -av_diff / vsync; // round towards 0
 
@@ -1058,6 +1068,10 @@ static void handle_display_sync_frame(struct MPContext *mpctx,
     // but we still limit it to 10 times the original frames to avoid that
     // corner cases or exceptional situations cause too much havoc.
     drop_repeat = MPCLAMP(drop_repeat, -num_vsyncs, num_vsyncs * 10);
+    if (recovering ||
+        (can_recover && vo_recovery_can_trim(av_diff, drop_repeat, num_vsyncs))) {
+        drop_repeat = vo_recovery_drop_repeat(drop_repeat, num_vsyncs);
+    }
     num_vsyncs += drop_repeat;
 
     // Always show the first frame.

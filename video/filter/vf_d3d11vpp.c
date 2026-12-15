@@ -26,11 +26,13 @@
 #include "common/common.h"
 #include "osdep/timer.h"
 #include "osdep/windows_utils.h"
+#include "filters/f_async_queue.h"
 #include "filters/f_autoconvert.h"
 #include "filters/filter.h"
 #include "filters/filter_internal.h"
 #include "filters/user_filters.h"
 #include "player/core.h"
+#include "d3d11vpp_async.h"
 #include "refqueue.h"
 #include "video/hwdec.h"
 #include "video/mp_image.h"
@@ -92,10 +94,13 @@ struct opts {
     int field_parity;
     int format;
     bool nvidia_true_hdr;
+    bool nvidia_async;
 };
 
 struct priv {
     struct opts *opts;
+    struct vpp_bridge *bridge;
+    struct mp_async_queue *output;
 
     ID3D11Device *vo_dev;
 
@@ -108,8 +113,9 @@ struct priv {
     D3D11_VIDEO_FRAME_FORMAT d3d_frame_format;
 
     bool require_filtering;
+    bool rtx_vsr_hdr;
 
-    struct mp_image_params params, out_params;
+    struct mp_image_params params, requested, out_params;
     int c_w, c_h;
 
     AVBufferRef *av_device_ref;
@@ -128,6 +134,7 @@ struct priv {
 static void flush_frames(struct mp_filter *vf)
 {
     struct priv *p = vf->priv;
+    vpp_bridge_flush(p->bridge);
     mp_refqueue_flush(p->queue);
     p->output_seq = 0;
 }
@@ -135,6 +142,7 @@ static void flush_frames(struct mp_filter *vf)
 static void destroy_video_proc(struct mp_filter *vf)
 {
     struct priv *p = vf->priv;
+    vpp_bridge_reset(p->bridge);
 
     if (p->video_proc)
         ID3D11VideoProcessor_Release(p->video_proc);
@@ -145,13 +153,26 @@ static void destroy_video_proc(struct mp_filter *vf)
     p->vp_enum = NULL;
 }
 
+static bool set_processor_device(struct priv *p, ID3D11Device *dev)
+{
+    SAFE_RELEASE(p->video_ctx);
+    SAFE_RELEASE(p->video_dev);
+    SAFE_RELEASE(p->device_ctx);
+    ID3D11Device_GetImmediateContext(dev, &p->device_ctx);
+    return p->device_ctx &&
+        SUCCEEDED(ID3D11Device_QueryInterface(dev, &IID_ID3D11VideoDevice,
+                                              (void **)&p->video_dev)) &&
+        SUCCEEDED(ID3D11DeviceContext_QueryInterface(p->device_ctx, &IID_ID3D11VideoContext,
+                                                     (void **)&p->video_ctx));
+}
+
 static bool want_nvidia_true_hdr(struct mp_filter *vf)
 {
     struct priv *p = vf->priv;
     return p->opts->nvidia_true_hdr && !pl_color_space_is_hdr(&p->params.color);
 }
 
-static void enable_nvidia_rtx_extension(struct mp_filter *vf)
+static bool enable_nvidia_rtx_extension(struct mp_filter *vf)
 {
     struct priv *p = vf->priv;
 
@@ -170,9 +191,10 @@ static void enable_nvidia_rtx_extension(struct mp_filter *vf)
 
     if (FAILED(hr)) {
         MP_WARN(vf, "Failed to enable NVIDIA RTX Super Resolution: %s\n", mp_HRESULT_to_str(hr));
-    } else {
-        MP_VERBOSE(vf, "NVIDIA RTX Super Resolution enabled.\n");
+        return false;
     }
+    MP_VERBOSE(vf, "NVIDIA RTX Super Resolution enabled.\n");
+    return true;
 }
 
 static bool supports_nvidia_true_hdr(struct mp_filter *vf)
@@ -275,6 +297,7 @@ static int recreate_video_proc(struct mp_filter *vf)
     HRESULT hr;
 
     destroy_video_proc(vf);
+    p->out_params = p->requested;
 
     D3D11_VIDEO_PROCESSOR_CONTENT_DESC vpdesc = {
         .InputFrameFormat = p->d3d_frame_format,
@@ -405,7 +428,8 @@ static int recreate_video_proc(struct mp_filter *vf)
                                                             D3D11_VIDEO_PROCESSOR_OUTPUT_RATE_NORMAL,
                                                          FALSE, 0);
 
-    if (want_nvidia_true_hdr(vf) && enable_nvidia_true_hdr(vf)) {
+    bool rtx_hdr = want_nvidia_true_hdr(vf) && enable_nvidia_true_hdr(vf);
+    if (rtx_hdr) {
         // NVIDIA RTX Video HDR seems to require BT.2020+PQ RGB output.
         p->out_params.color = pl_color_space_hdr10;
         p->out_params.color.hdr.max_luma = 1000;
@@ -457,15 +481,30 @@ static int recreate_video_proc(struct mp_filter *vf)
                                                             &csp);
     }
 
+    p->rtx_vsr_hdr = false;
     switch (p->opts->scaling_mode) {
     case SCALING_INTEL_VSR:
         enable_intel_vsr_extension(vf);
         break;
     case SCALING_NVIDIA_RTX:
-        enable_nvidia_rtx_extension(vf);
+        p->rtx_vsr_hdr = enable_nvidia_rtx_extension(vf) && rtx_hdr;
         break;
     }
 
+    if (p->bridge) {
+        if (!p->rtx_vsr_hdr || p->out_params.hw_subfmt != IMGFMT_X2BGR10 ||
+            !vpp_bridge_supports_refs(p->num_past_views, p->num_future_views)) {
+            goto fail;
+        }
+        int64_t bytes = (int64_t)p->out_params.w * p->out_params.h * 4;
+        int depth = MPCLAMP((192 * 1024 * 1024) / MPMAX(bytes, 1), 1, 12);
+        mp_async_queue_set_config(p->output, (struct mp_async_queue_config){
+            .max_bytes = 192 * 1024 * 1024,
+            .max_samples = depth,
+            .max_duration = 0.180,
+        });
+        MP_VERBOSE(vf, "Isolated RTX processor, up to %d queued frames\n", depth);
+    }
     return 0;
 fail:
     destroy_video_proc(vf);
@@ -511,11 +550,15 @@ static ID3D11VideoProcessorInputView *create_input_view(struct mp_filter *vf,
 
     D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC desc = {
         .ViewDimension = D3D11_VPIV_DIMENSION_TEXTURE2D,
-        .Texture2D.ArraySlice = (intptr_t)img->planes[1],
+        .Texture2D.ArraySlice = p->bridge ? 0 : (intptr_t)img->planes[1],
     };
+    ID3D11Texture2D *tex = p->bridge ? vpp_bridge_input(p->bridge, img)
+                                      : (void *)img->planes[0];
+    if (!tex)
+        return NULL;
     ID3D11VideoProcessorInputView *view = NULL;
     HRESULT hr = ID3D11VideoDevice_CreateVideoProcessorInputView(
-        p->video_dev, (ID3D11Resource *)img->planes[0],
+        p->video_dev, (ID3D11Resource *)tex,
         p->vp_enum, &desc, &view);
     if (FAILED(hr))
         MP_WARN(vf, "Could not create ID3D11VideoProcessorInputView\n");
@@ -570,8 +613,14 @@ static struct mp_image *render(struct mp_filter *vf)
     }
 
     ID3D11Texture2D *d3d_out_tex = (void *)out->planes[0];
+    if (p->bridge) {
+        d3d_out_tex = vpp_bridge_output(p->bridge, d3d_out_tex);
+        if (!d3d_out_tex)
+            goto cleanup;
+    }
     mp_image_copy_attributes(out, in);
     out->params = p->out_params;
+    out->allow_stall_recovery = p->rtx_vsr_hdr;
 
     ID3D11VideoContext_VideoProcessorSetStreamFrameFormat(p->video_ctx,
                                                           p->video_proc,
@@ -582,15 +631,19 @@ static struct mp_image *render(struct mp_filter *vf)
         goto cleanup;
 
     for (int i = p->num_past_views; i > 0; i--) {
-        ID3D11VideoProcessorInputView *v =
-            create_input_view(vf, mp_refqueue_get(p->queue, -i));
+        struct mp_image *ref = mp_refqueue_get(p->queue, -i);
+        ID3D11VideoProcessorInputView *v = create_input_view(vf, ref);
+        if (ref && !v && p->bridge)
+            goto cleanup;
         if (v)
             p->past_views[num_past++] = v;
     }
 
     for (int i = 1; i <= p->num_future_views; i++) {
-        ID3D11VideoProcessorInputView *v =
-            create_input_view(vf, mp_refqueue_get(p->queue, i));
+        struct mp_image *ref = mp_refqueue_get(p->queue, i);
+        ID3D11VideoProcessorInputView *v = create_input_view(vf, ref);
+        if (ref && !v && p->bridge)
+            goto cleanup;
         if (v)
             p->future_views[num_future++] = v;
     }
@@ -618,6 +671,7 @@ static struct mp_image *render(struct mp_filter *vf)
         .ppPastSurfaces = num_past ? p->past_views : NULL,
         .ppFutureSurfaces = num_future ? p->future_views : NULL,
     };
+    int64_t before = p->bridge ? mp_time_ns() : 0;
     hr = ID3D11VideoContext_VideoProcessorBlt(p->video_ctx, p->video_proc,
                                               out_view, p->output_seq, 1, &stream);
     if (FAILED(hr)) {
@@ -625,6 +679,15 @@ static struct mp_image *render(struct mp_filter *vf)
         goto cleanup;
     }
 
+    if (p->bridge) {
+        if (!vpp_bridge_finish(p->bridge, (void *)out->planes[0]))
+            goto cleanup;
+        int64_t elapsed = mp_time_ns() - before;
+        if (elapsed > MP_TIME_MS_TO_NS(20)) {
+            MP_DBG(vf, "VPP timing %.1f ms queue=%d pts=%.3f\n",
+                   MP_TIME_NS_TO_MS(elapsed), mp_async_queue_get_frames(p->output), in->pts);
+        }
+    }
     p->output_seq++;
     res = 0;
 cleanup:
@@ -666,6 +729,7 @@ static void vf_d3d11vpp_process(struct mp_filter *vf)
 
         if (p->opts->format)
             p->out_params.hw_subfmt = p->opts->format;
+        p->requested = p->out_params;
 
         if (p->opts->nvidia_true_hdr && pl_color_space_is_hdr(&p->params.color)) {
             MP_WARN(vf, "NVIDIA RTX Video HDR requested, but the source is "
@@ -688,7 +752,19 @@ static void vf_d3d11vpp_process(struct mp_filter *vf)
         }
         mp_refqueue_write_out_pin(p->queue, in);
     } else {
-        mp_refqueue_write_out_pin(p->queue, render(vf));
+        struct mp_image *out = render(vf);
+        if (!out && p->bridge) {
+            // A format can be valid for VPP but unsupported for sharing.
+            // Retry the same input before advancing the reference queue.
+            MP_WARN(vf, "Isolated RTX processing unavailable, retrying on the VO device.\n");
+            destroy_video_proc(vf);
+            TA_FREEP(&p->bridge);
+            av_buffer_unref(&p->hw_pool);
+            mp_async_queue_set_config(p->output, (struct mp_async_queue_config){0});
+            if (set_processor_device(p, p->vo_dev))
+                out = render(vf);
+        }
+        mp_refqueue_write_out_pin(p->queue, out);
     }
 }
 
@@ -714,6 +790,7 @@ static void uninit(struct mp_filter *vf)
 
     if (p->vo_dev)
         ID3D11Device_Release(p->vo_dev);
+    talloc_free(p->bridge);
 }
 
 static const struct mp_filter_info vf_d3d11vpp_filter = {
@@ -724,8 +801,8 @@ static const struct mp_filter_info vf_d3d11vpp_filter = {
     .priv_size = sizeof(struct priv),
 };
 
-static struct mp_filter *vf_d3d11vpp_create(struct mp_filter *parent,
-                                            void *options)
+static struct mp_filter *create_vpp(struct mp_filter *parent, void *options,
+                                    struct mp_async_queue *output)
 {
     struct mp_filter *f = mp_filter_create(parent, &vf_d3d11vpp_filter);
     if (!f) {
@@ -770,19 +847,15 @@ static struct mp_filter *vf_d3d11vpp_create(struct mp_filter *parent,
     p->vo_dev = d3dctx->device;
     ID3D11Device_AddRef(p->vo_dev);
 
-    HRESULT hr;
-
-    hr = ID3D11Device_QueryInterface(p->vo_dev, &IID_ID3D11VideoDevice,
-                                     (void **)&p->video_dev);
-    if (FAILED(hr))
-        goto fail;
-
-    ID3D11Device_GetImmediateContext(p->vo_dev, &p->device_ctx);
-    if (!p->device_ctx)
-        goto fail;
-    hr = ID3D11DeviceContext_QueryInterface(p->device_ctx, &IID_ID3D11VideoContext,
-                                            (void **)&p->video_ctx);
-    if (FAILED(hr))
+    ID3D11Device *dev = p->vo_dev;
+    if (output) {
+        p->output = output;
+        p->bridge = vpp_bridge_create(p->vo_dev, f->log);
+        if (!p->bridge)
+            goto fail;
+        dev = vpp_bridge_device(p->bridge);
+    }
+    if (!set_processor_device(p, dev))
         goto fail;
 
     mp_refqueue_add_in_format(p->queue, IMGFMT_D3D11, 0);
@@ -807,6 +880,22 @@ fail:
     return NULL;
 }
 
+static struct mp_filter *vf_d3d11vpp_create(struct mp_filter *parent, void *options)
+{
+    struct opts *opts = options;
+    if (opts && opts->nvidia_async && !opts->deint_enabled && opts->nvidia_true_hdr &&
+        opts->scaling_mode == SCALING_NVIDIA_RTX)
+    {
+        struct mp_filter *f = vpp_async_create(parent, talloc_dup(NULL, opts),
+                                               create_vpp);
+        if (f) {
+            talloc_free(opts);
+            return f;
+        }
+    }
+    return create_vpp(parent, options, NULL);
+}
+
 #define OPT_BASE_STRUCT struct opts
 static const m_option_t vf_opts_fields[] = {
     {"format", OPT_IMAGEFORMAT(format)},
@@ -823,6 +912,7 @@ static const m_option_t vf_opts_fields[] = {
         {"bff", MP_FIELD_PARITY_BFF},
         {"auto", MP_FIELD_PARITY_AUTO})},
     {"nvidia-true-hdr", OPT_BOOL(nvidia_true_hdr)},
+    {"nvidia-async", OPT_BOOL(nvidia_async)},
     {0}
 };
 
@@ -833,6 +923,7 @@ const struct mp_user_filter_entry vf_d3d11vpp = {
         .priv_size = sizeof(OPT_BASE_STRUCT),
         .priv_defaults = &(const OPT_BASE_STRUCT) {
             .deint_enabled = false,
+            .nvidia_async = true,
             .scale = 1.0,
             .scaling_mode = SCALING_BASIC,
             .mode = 0,

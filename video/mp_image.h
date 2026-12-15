@@ -100,6 +100,9 @@ typedef struct mp_image {
     int pict_type; // 0->unknown, 1->I, 2->P, 3->B
     int fields;
 
+    // Hardware post-processing can stall the renderer on first use.
+    bool allow_stall_recovery;
+
     /* only inside filter chain */
     double pts;
     /* only after decoder */

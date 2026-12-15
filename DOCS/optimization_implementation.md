@@ -553,9 +553,16 @@ the labelled ``d3d11vpp`` filter for VSR and HDR automatically. Its format
 check must consider both `video-params/hw-pixelformat` and
 `video-params/pixelformat`: with `d3d11va`, the usable surface format is
 reported through the hardware-pixel-format property. The script checks the
-hardware property first, then falls back to the software property (and the
-track format name), so hardware-decoded NV12/P010/D3D11 frames are not
-mistakenly rejected.
+hardware property first, then falls back to the software property and the
+track format name. A D3D11 wrapper alone cannot establish the surface format.
+
+The [`on_video_params` hook](man/input.rst) holds the first video frame ahead
+of user filters while the script checks the decoded transfer and format.
+The earlier `on_loaded` hook clears stale RTX filters and sets the VP9 cache
+limit before decoder creation. HDR conversion can start before the window
+size is known. VSR additionally needs a scaling target. Later changes still
+use video reconfiguration and resize notifications. Older builds without
+this hook can show an unconverted first frame.
 
 The script enables NVIDIA VSR with `scaling-mode=nvidia` when upscaling and
 requests `nvidia-true-hdr=yes` only for SDR input. Already-HDR sources are left
@@ -565,9 +572,40 @@ menu layer:
 
 | Layer | What decides it | Where |
 | --- | --- | --- |
-| Filter | `nvidia-true-hdr=yes` is appended only when the gamma is not PQ/HLG | `rtx-video-auto.lua` (`is_hdr_source`) |
+| Filter | `nvidia-true-hdr=yes` requires a supported format and known SDR transfer | `rtx-video-auto.lua` (`update_filter`) |
 | Setting / UI | The **RTX HDR** row is drawn grey and non-interactive while the source is HDR | `quick-menu.lua` (`item_disabled` via `user-data/rtx/hdr-source`) |
 | Preference | The stored choice survives an HDR file and re-applies on SDR | `remember-rtx.lua` -> `~~/remember-rtx.state` |
+
+On Windows, a second player can receive both extension acknowledgements
+before the driver starts processing. Closing the first player can then
+block a draw on the shared D3D11 context. For combined VSR and SDR-to-HDR
+without deinterlacing, `d3d11vpp` now defaults to `nvidia-async=yes`. A
+worker uses its own device on the same NVIDIA adapter. Keyed shared textures
+carry the input slices and processed output between devices. Each queued
+output has a separate VO-owned texture, so the worker can reuse the shared
+surface without overwriting an image waiting for presentation.
+
+The queue fills as input becomes available. It targets 180 ms, up to 12
+frames and a nominal 192 MiB of RGB10 output, with room for at least one
+frame. The transfer surfaces and driver allocations are additional. A seek
+clears pending frames. Device creation or transfer failure falls back to the
+VO device. Set `nvidia-async=no` on the filter to disable the worker. Run
+`meson test -C build d3d11vpp-async` to exercise ordering, reset, EOF,
+failure notification and reference limits without requiring an RTX GPU.
+
+Startup, seeks, limited buffering and fallback can still expose driver
+delays. With both extensions accepted, an on-time draw that finishes more
+than two frame intervals late can start recovery. This requires at most
+180 ms of lateness and roughly two or more
+refreshes per frame. Audio-timed playback schedules queued frames on spare
+refreshes. Display sync can shorten repeats to recover video lag, keeping
+at least half of each frame's refreshes. Recovery stops within 200 ms.
+Even without a blocked draw, the usual 20 ms sync tolerance exceeds a full
+60 fps frame. If a timing correction would skip that frame entirely, display
+sync uses the same repeat limit for up to 40 ms of lag when spare refreshes
+are available. Larger errors outside recovery use normal dropping.
+Media timestamps, HDR processing and drop accounting remain unchanged. See
+`meson test -C build frame-recovery` for the timing limits.
 
 The `user-data` contract shared by the checkout and the Roaming scripts:
 
